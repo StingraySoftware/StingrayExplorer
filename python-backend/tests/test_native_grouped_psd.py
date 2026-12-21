@@ -26,9 +26,22 @@ def measured_groups(dt, segment, factor, log=False):
     assert result["success"], result["message"]
     original = state.get_spectrum_data("parent")
     groups = state.get_spectrum_data("groups")
-    direct = AveragedPowerspectrum.from_events(
-        reference_events(), dt=dt, segment_size=segment, norm="frac", silent=True,
+    events = reference_events()
+    # The measured detector tick constrains the light-curve bin width on all
+    # releases. Older from_events() does not round the requested width.
+    width = round(dt / events.dt) * events.dt
+    curve = events.to_lc(width)
+    direct = AveragedPowerspectrum.from_lightcurve(
+        curve, segment_size=segment, norm="frac", silent=True,
     )
+    n = round(segment / width)
+    assert original.n == n
+    assert original.dt == curve.dt == width
+    assert original.segment_size == n * width
+    native = type(original.df)
+    resolution = native(1) / (native(n) * native(width))
+    assert original.df == resolution
+    np.testing.assert_array_equal(original.freq, np.arange(1, (n + 1) // 2) * resolution)
     np.testing.assert_array_equal(original.freq, direct.freq)
     np.testing.assert_array_equal(original.power, direct.power)
     np.testing.assert_array_equal(original.unnorm_power, direct.unnorm_power)

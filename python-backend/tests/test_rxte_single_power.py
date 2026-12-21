@@ -144,12 +144,34 @@ def test_m82_single_custom_rms_and_limit():
     assert peak == 43 and limit["peak_frequency"] == float(frequencies[peak])
     signal = brentq(lambda p: ncx2.cdf(powers[peak], 2, p) - .05, 0, 100)
     amp = np.sqrt(2 * signal / photons / .773) / np.sinc(frequencies[peak] / (2 * frequencies[-1]))
-    # Older releases invert the quantile using a different iterative solver.
-    np.testing.assert_allclose(
-        [limit["signal_power_upper_limit"], limit["amplitude_upper_limit"],
-         limit["pulsed_fraction_upper_limit"]],
-        [signal, amp, 2 * amp / (1 + amp)], rtol=2e-8, atol=0,
-    )
+    measured = [limit["signal_power_upper_limit"], limit["amplitude_upper_limit"],
+                limit["pulsed_fraction_upper_limit"]]
+    if Version(stingray.__version__) == Version("2.2.10"):
+        # This release inverts the quantile by minimizing the absolute PPF
+        # residual with bounded Nelder-Mead (default xatol=fatol=1e-4).
+        # Check both tolerances on this measured peak, and require the exact
+        # upstream value rather than treating the tolerance as a guarantee.
+        observed = float(direct.power[peak])
+        raw = float(stats.power_upper_limit(observed, 1, .95, summed_flag=True))
+        assert measured[0] == raw
+        assert abs(raw - signal) <= 1e-4
+        assert abs(ncx2.ppf(1 - .95, 2, raw) - observed) <= 1e-4
+        assert ncx2.cdf(powers[peak], 2, signal + 1e-4) <= ncx2.cdf(
+            powers[peak], 2, raw
+        ) <= ncx2.cdf(powers[peak], 2, signal - 1e-4)
+        raw_amp = np.sqrt(2 * raw / photons / .773) / np.sinc(
+            frequencies[peak] / (2 * frequencies[-1])
+        )
+        np.testing.assert_allclose(
+            measured[1:], [raw_amp, 2 * raw_amp / (1 + raw_amp)], rtol=2e-12, atol=0,
+        )
+        low_amp = amp * np.sqrt((signal - 1e-4) / signal)
+        high_amp = amp * np.sqrt((signal + 1e-4) / signal)
+        assert low_amp <= measured[1] <= high_amp
+        assert 2 * low_amp / (1 + low_amp) <= measured[2] <= 2 * high_amp / (1 + high_amp)
+    else:
+        # Older releases invert the quantile using a different iterative solver.
+        np.testing.assert_allclose(measured, [signal, amp, 2 * amp / (1 + amp)], rtol=2e-8, atol=0)
     if Version(stingray.__version__) >= Version("2.3.0"):
         np.testing.assert_allclose(direct.modulation_upper_limit(fmin=.25, fmax=1, c=.95), amp, rtol=2e-12)
 
