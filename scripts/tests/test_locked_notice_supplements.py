@@ -91,9 +91,13 @@ def test_locked_notice_supplements(tmp_path):
             assert f"{name} 16.2.0" in result["review_required"]
     sqlite = records.get("libsqlite", {})
     if sqlite.get("version") == "3.54.1":
-        header = Path(sqlite["extracted_package_dir"]) / "include/sqlite3.h"
+        headers = [path for path in sqlite["files"] if path in {"include/sqlite3.h", "Library/include/sqlite3.h"}]
+        assert len(headers) == 1
+        header = Path(sqlite["extracted_package_dir"]) / headers[0]
         expected = b"".join(header.read_bytes().splitlines(keepends=True)[:9])
+        assert hashlib.sha256(expected).hexdigest() == "fa1f26185c2210e7b6e333829a03b8ca6a4180b36381d4b1b6dc1c09077c2f87"
         assert (output / "conda/libsqlite-3.54.1/sqlite3.h-notice.txt").read_bytes() == expected
+        assert "libsqlite 3.54.1" not in result["declared_only"]
     assert (output / "NOTICE_PROVENANCE.md").is_file()
     before = tree_digest(output)
     assert stage_notices.stage(output, source=source, runtime=runtime, node_modules=node_modules) == result

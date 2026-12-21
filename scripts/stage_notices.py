@@ -128,14 +128,15 @@ def supplemental_conda_notices(record, records, extracted, target):
             "review": GCC_REVIEW,
         }
     if name == "libsqlite" and version == "3.54.1" and licence == "blessing":
-        header = extracted / "include" / "sqlite3.h"
-        if header.is_file() and not header.is_symlink():
-            notice = b"".join(header.read_bytes().splitlines(keepends=True)[:9])
-            if hashlib.sha256(notice).hexdigest() == "fa1f26185c2210e7b6e333829a03b8ca6a4180b36381d4b1b6dc1c09077c2f87":
-                return {
-                    "files": [write_excerpt(notice, target / "sqlite3.h-notice.txt")],
-                    "provenance": "Unmodified nine-line copyright and blessing excerpt from the installed SQLite 3.54.1 source header, SHA-256 verified. https://sqlite.org/copyright.html",
-                }
+        for relative in ("include/sqlite3.h", "Library/include/sqlite3.h"):
+            header = extracted / relative
+            if header.is_file() and not header.is_symlink():
+                notice = b"".join(header.read_bytes().splitlines(keepends=True)[:9])
+                if hashlib.sha256(notice).hexdigest() == "fa1f26185c2210e7b6e333829a03b8ca6a4180b36381d4b1b6dc1c09077c2f87":
+                    return {
+                        "files": [write_excerpt(notice, target / "sqlite3.h-notice.txt")],
+                        "provenance": "Unmodified nine-line copyright and blessing excerpt from the installed SQLite 3.54.1 source header, SHA-256 verified. https://sqlite.org/copyright.html",
+                    }
         return {"review": "The reviewed SQLite header notice was unavailable."}
     return {}
 
