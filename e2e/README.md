@@ -1426,6 +1426,12 @@ same architecture, Playwright installed in a separate tools directory, and an
 available native graphical session. For Windows ARM64, use the dedicated
 scientific runtime described in [the packaging instructions](../scripts/PACKAGING.md).
 
+A local console or an active Remote Desktop session can provide the graphical
+session. Run the test and the installed application in that same interactive
+Windows session. The picker verifies its actual Windows session state and the
+owned foreground dialog before sending input. Keep the session connected and
+available for the duration of the native tests.
+
 Preserve the original installer or portable executable, raw frozen backend,
 and the exact unpacked application tree from the build. Record the package
 SHA-256, canonical reference application manifest digest and frozen backend
