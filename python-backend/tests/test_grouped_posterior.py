@@ -28,7 +28,7 @@ from tests.mission_session import grant, grant_session as grant_session
 from tests.mission_grouped_psd import fit_grouped as _fit_grouped, posterior_request as _request, rebinned
 from tests.test_psd_fit_persistence_export import _read_independently, fit_power_for_scipy
 from tests.test_posterior_persistence_export import _renderer, reconstruct_export_metadata
-from tests.test_posterior_service import wait_job
+from tests.test_posterior_service import wait_for_memory_release, wait_job
 from tests.backend_auth import TEST_BACKEND_AUTH_HEADERS, TEST_BACKEND_SESSION_SECRET
 
 
@@ -370,4 +370,4 @@ async def test_grouped_posterior_real_worker_matches_direct_and_releases_memory(
             assert response["data"]["grouping"] == asynchronous["grouping"]
     finally:
         manager.shutdown()
-    assert manager.memory_status()["reserved_bytes"] == 0
+    await wait_for_memory_release(manager)

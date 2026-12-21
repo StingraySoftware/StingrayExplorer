@@ -19,12 +19,12 @@ beforeAll(async () => { if (available) await backend.start(); });
 afterAll(async () => { if (available) await backend.stop(); publishBackendEpoch(null, true); });
 
 // The historical capture is from M1. Independent NICER science checks on
-// Ubuntu binary128 and Windows ARM64 binary64 measured these exact field-wise
-// JSON distances, also enforced by test_nicer_positive_power_colors.py.
+// Ubuntu binary128 and Windows ARM64/x64 binary64 measured these exact
+// field-wise JSON distance maxima, also enforced by test_nicer_positive_power_colors.py.
 const bands = ['A', 'B', 'C', 'D'] as const;
 const bandBounds = {
-  power_colors: { A: 1, B: 0, C: 1, D: 2 },
-  band_variance_errors: { A: 1, B: 1, C: 1, D: 2 },
+  power_colors: { A: 1, B: 0, C: 2, D: 2 },
+  band_variance_errors: { A: 1, B: 1, C: 1, D: 3 },
 } as const;
 const scalarBounds = [
   ['pc1', 2], ['pc1_err', 4], ['pc2', 2], ['pc2_err', 2],

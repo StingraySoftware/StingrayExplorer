@@ -13,6 +13,7 @@ import { selectM82 } from '@/test/rxteEnergyForms';
 import DynamicalPowerSpectrumPage from '@/pages/QuickLook/DynamicalPowerSpectrum';
 import capture from '@/test/rxteDynamical.json';
 import { missionBackend } from './missionBackend';
+import { expectRxteDynamicalPower } from './rxteDynamicalOracle';
 
 const backend = missionBackend({ dynamicalJobs: true });
 beforeAll(async () => { await backend.start(); });
@@ -50,13 +51,14 @@ it('retains the measured dynamical matrix, exact names and clock warnings', asyn
     ...capture.request, expected_dataset_id: observation.dataset_id });
   expect(record.result).toMatchObject({
     name: capture.data.name, freq: capture.data.freq, time: capture.data.time,
-    dyn_ps: capture.data.dyn_ps, shape: capture.data.shape, norm: 'leahy', segment_size: 8,
+    shape: capture.data.shape, norm: 'leahy', segment_size: 8,
   });
+  const livePower = expectRxteDynamicalPower(record.result);
   for (const warning of capture.warnings) expect.soft(screen.queryAllByText(warning)).toHaveLength(1);
   await userEvent.click(screen.getByLabelText('log color'));
   await waitFor(() => {
     const chart = document.querySelector<HTMLElement & { data: unknown[]; layout: unknown }>('.js-plotly-plot');
-    expect(chart?.data[0]).toMatchObject({ x: capture.data.time, y: capture.data.freq, z: capture.data.dyn_ps });
+    expect(chart?.data[0]).toMatchObject({ x: capture.data.time, y: capture.data.freq, z: livePower });
     expect(chart?.layout).toMatchObject({
       xaxis: { title: { text: 'Time (s)' } }, yaxis: { title: { text: 'Frequency (Hz)' } },
     });
@@ -72,7 +74,7 @@ it('retains the measured dynamical matrix, exact names and clock warnings', asyn
       .not.toBe(record.resultIdentity?.resultId);
   });
   const unnamed = savedAnalyses()['Dynamical Power Spectrum'];
-  expect(unnamed.result).toMatchObject({ dyn_ps: capture.data.dyn_ps });
+  expect(unnamed.result).toMatchObject({ dyn_ps: livePower });
   expect(unnamed.resultInputs?.output_name).toBeUndefined();
   expect(unnamed.result).toHaveProperty('name', expect.any(String));
 });
@@ -98,7 +100,9 @@ it('runs and cancels genuine dynamical workers while preserving the previous RXT
   expect(await screen.findByTestId('background-job')).toBeVisible();
   expect(await screen.findByText('63 freqs × 12 segments', {}, { timeout: 20000 })).toBeVisible();
   const original = savedAnalyses()['Dynamical Power Spectrum'];
-  expect(original.result).toMatchObject({ name: 'dynamic_background', dyn_ps: capture.data.dyn_ps });
+  expect(original.result).toMatchObject({ name: 'dynamic_background', freq: capture.data.freq,
+    time: capture.data.time, shape: capture.data.shape, norm: 'leahy', segment_size: 8 });
+  const livePower = expectRxteDynamicalPower(original.result);
   const latest = async () => {
     const response = await jobApi.listJobs();
     if (!response.success || !response.data?.length) throw new Error('No actual dynamical job');
@@ -111,7 +115,7 @@ it('runs and cancels genuine dynamical workers while preserving the previous RXT
   const partials = await jobApi.getJobPartials(completed.id);
   expect(partials.data?.[0]).toMatchObject({
     preview: true, n_segments: 12, freq: capture.data.freq,
-    time: capture.data.time, dyn_ps: capture.data.dyn_ps,
+    time: capture.data.time, dyn_ps: livePower,
   });
   const release = await backend.reserveWorkerMemory();
   try {

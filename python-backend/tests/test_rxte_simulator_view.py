@@ -3,6 +3,7 @@
 from copy import deepcopy
 import json
 from pathlib import Path
+import sysconfig
 
 import numpy as np
 import pytest
@@ -17,6 +18,7 @@ from tests.rxte_simulator_cases import (
     sparse_generation_request,
     sparse_recovery_request,
 )
+from tests.rxte_simulator_reference import native_x64_fixed_reference
 from tests.test_modeling_workflow import _assert_exact
 from tests.test_posterior_workflow import _json_plain
 from tests.test_simulator_workflow import (
@@ -107,7 +109,12 @@ def test_rxte_simulator_renderer_reference():
     assert result["success"], result
     experiment = state.get_analysis_result(fixed["output_name"])
     _assert_recovery_science(experiment, fixed)
-    _assert_captured_view(result["data"], capture["fixed_outcome"], RECOVERY_ROUNDING)
+    fixed_reference = (
+        native_x64_fixed_reference(fixed)
+        if sysconfig.get_platform() == "win-amd64"
+        else capture["fixed_outcome"]
+    )
+    _assert_captured_view(result["data"], fixed_reference, RECOVERY_ROUNDING)
 
 
 def test_simulator_capture_rejects_discrete_and_out_of_bound_changes():

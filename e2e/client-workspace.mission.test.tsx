@@ -7,6 +7,7 @@ import { getWorkspaceChanges, resetWorkspaceChanges } from '@/api/workspaceChang
 import type { Job } from '@/types/job';
 import dynamical from '@/test/rxteDynamical.json';
 import { workspaceLifecycleBackend } from './workspaceLifecycleBackend';
+import { expectRxteDynamicalPower } from './rxteDynamicalOracle';
 
 const backend = workspaceLifecycleBackend();
 const originalBridge = window.electronAPI;
@@ -29,7 +30,9 @@ beforeAll(async () => {
     onJob(job) { analysisId = job.id; },
   });
   expect(computed.success).toBe(true);
-  expect(computed.data?.dyn_ps).toEqual(dynamical.data.dyn_ps);
+  expect(computed.data).toMatchObject({ freq: dynamical.data.freq, time: dynamical.data.time,
+    shape: dynamical.data.shape, norm: 'leahy', segment_size: 8 });
+  expectRxteDynamicalPower(computed.data);
 });
 beforeEach(() => { restoreWorkspaceSession(); resetWorkspaceChanges(); });
 afterEach(() => { window.electronAPI = originalBridge; });

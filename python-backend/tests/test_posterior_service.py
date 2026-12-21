@@ -203,6 +203,14 @@ async def wait_job(client, job_id, predicate, timeout=120):
     raise AssertionError("The posterior worker did not reach the expected state")
 
 
+async def wait_for_memory_release(manager):
+    """Allow the real completion callbacks to drain after nonblocking shutdown."""
+    deadline = time.monotonic() + 30
+    while manager.memory_status()["reserved_bytes"] and time.monotonic() < deadline:
+        await asyncio.sleep(0.05)
+    assert manager.memory_status()["reserved_bytes"] == 0
+
+
 def worker_gone(process):
     try:
         return not process.is_running() or process.status() == psutil.STATUS_ZOMBIE
@@ -291,10 +299,7 @@ async def test_real_spawned_posterior_matches_direct_and_cancel_releases_every_l
             )
     finally:
         manager.shutdown()
-    deadline = time.monotonic() + 30
-    while manager.memory_status()["reserved_bytes"] and time.monotonic() < deadline:
-        await asyncio.sleep(0.05)
-    assert manager.memory_status()["reserved_bytes"] == 0
+    await wait_for_memory_release(manager)
     assert all(worker_gone(child) for child in children)
 
 

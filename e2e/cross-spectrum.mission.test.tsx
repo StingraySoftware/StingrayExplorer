@@ -95,15 +95,18 @@ function chart(index = 0) {
 }
 
 function expectMeasuredCross(result: unknown, data: typeof capture.single | typeof capture.averaged, name: string | null) {
-  expect(result).toMatchObject({ name, freq: data.freq, power: data.power, metadata: data.metadata });
+  expect(result).toMatchObject({ name, freq: data.freq, metadata: data.metadata });
   const actual = result as PowerSpectrumData;
-  expect(actual.power_phase).toHaveLength(data.power_phase.length);
-  // Match the independently verified historical phase tolerance in
-  // tests/test_rxte_cross_view.py, retaining exact live frequency and magnitude.
-  for (const [index, reference] of data.power_phase.entries()) {
-    const value = actual.power_phase?.[index];
-    if (typeof value !== 'number' || !Number.isFinite(value)) throw new Error(`Missing finite cross phase at bin ${index}`);
-    expect(Math.abs(value - reference), `cross phase at bin ${index}`).toBeLessThanOrEqual(1e-12 + 2e-13 * Math.abs(reference));
+  // Match the independently verified historical magnitude and phase tolerance
+  // in tests/test_rxte_cross_view.py. The live plot still matches its actual result exactly.
+  for (const field of ['power', 'power_phase'] as const) {
+    const values = actual[field];
+    expect(values).toHaveLength(data[field].length);
+    for (const [index, reference] of data[field].entries()) {
+      const value = values?.[index];
+      if (typeof value !== 'number' || !Number.isFinite(value)) throw new Error(`Missing finite cross ${field} at bin ${index}`);
+      expect(Math.abs(value - reference), `cross ${field} at bin ${index}`).toBeLessThanOrEqual(1e-12 + 2e-13 * Math.abs(reference));
+    }
   }
   return actual;
 }

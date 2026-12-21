@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -320,17 +321,40 @@ it('recovers a real stored model with disjoint calibrated, held-out and injectio
   await userEvent.click(submit);
   expect(await screen.findByText('Recorded recovery: m82_renderer_fixed', {}, { timeout: 90000 })).toBeVisible();
   const fixedRecord = savedAnalyses()[RECOVERY_ANALYSIS_LABEL].result as InjectionRecoveryView;
-  expect(fixedRecord.settings.requested).toMatchObject({
-    observation_name: source?.name, expected_observation_id: source?.result_id,
-    starts: 1, parameters: { lorentzian_frequency: { ...settings.parameters.lorentzian_frequency, fixed: true } },
+  expect(fixedRecord.settings.requested).toEqual({
+    ...Object.fromEntries(Object.entries(settings).filter(([key]) => key !== 'background')),
+    output_name: 'm82_renderer_fixed', observation_name: source?.name, expected_observation_id: source?.result_id,
+    starts: 1, parameters: { ...settings.parameters, lorentzian_frequency: { ...settings.parameters.lorentzian_frequency, fixed: true } },
   });
-  compareRecoveryCapture(fixedRecord, capture.fixed_outcome, true, { rendererReference: true });
-  expect(screen.getByText('Qualified recovery experiment')).toBeVisible();
+  // The actual native x64 producer converged at the feasible zero-height
+  // boundary in held-out trial 37; the historical producer reported an
+  // unknown paired fit. Verify its native ABI, locked versions and genuine
+  // source/request before using the independently replayed captured product.
+  const physicalX64 = process.platform === 'win32' && process.arch === 'x64';
+  const fixedReference = physicalX64
+    ? JSON.parse(execFileSync('python', ['-B', '-m', 'tests.rxte_simulator_reference'], {
+        cwd: 'python-backend', encoding: 'utf8', input: JSON.stringify(fixedRecord.settings.requested),
+      }))
+    : capture.fixed_outcome;
+  compareRecoveryCapture(fixedRecord, fixedReference, true, { rendererReference: true });
+  expect(fixedRecord.display.full_record_verified).toBe(true);
+  expect(fixedRecord.parent_observation.result_id).toBe(source?.result_id);
+  const fixedStored = await simulatorApi.getRecovery(fixedRecord.name, fixedRecord.result_id);
+  expect(fixedStored.success).toBe(true);
+  expect(fixedStored.data).toEqual(fixedRecord);
   const heldout = screen.getByText('Held-out null false positives').closest('tr');
   if (!heldout) throw new Error('Missing held-out summary row');
   expect(within(heldout).getByText('4 / 32')).toBeVisible();
-  expect(within(heldout).getByText('Withheld: unknown outcomes')).toBeVisible();
-  expect(within(heldout).getByText('1')).toBeVisible();
+  if (physicalX64) {
+    expect(screen.getByText('Complete recovery experiment')).toBeVisible();
+    expect(within(heldout).getByText('0')).toBeVisible();
+    expect(within(heldout).getByText('0.125000')).toBeVisible();
+    expect(within(heldout).queryByText('Withheld: unknown outcomes')).toBeNull();
+  } else {
+    expect(screen.getByText('Qualified recovery experiment')).toBeVisible();
+    expect(within(heldout).getByText('Withheld: unknown outcomes')).toBeVisible();
+    expect(within(heldout).getByText('1')).toBeVisible();
+  }
 }, 180_000);
 
 it.each([

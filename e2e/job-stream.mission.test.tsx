@@ -17,6 +17,7 @@ import type { Job } from '@/types/job';
 
 
 import { actualJobBackend } from './jobStreamBackend';
+import { expectRxteDynamicalPower } from './rxteDynamicalOracle';
 
 const backend = actualJobBackend();
 beforeAll(async () => { await backend.start(); });
@@ -256,16 +257,17 @@ it('polls an actual mission analysis through preview, success, failure, cancella
     );
     expect(result.success).toBe(true);
     expect(result.data).toMatchObject({
-      freq: dynamical.data.freq, time: dynamical.data.time, dyn_ps: dynamical.data.dyn_ps,
+      freq: dynamical.data.freq, time: dynamical.data.time,
       shape: dynamical.data.shape, norm: 'leahy', segment_size: 8,
     });
+    const livePower = expectRxteDynamicalPower(result.data);
     expect(observed.length).toBeGreaterThan(1);
     expect(observed.at(-1)?.status).toBe('completed');
     expect(isAwaitingAnalysisResult(observed[0].id)).toBe(false);
     expect(previews).toHaveLength(1);
     expect(previews[0]).toMatchObject({ preview: true, n_segments: 12, norm: 'leahy' });
     expect(previews[0]).toMatchObject({
-      freq: dynamical.data.freq, time: dynamical.data.time, dyn_ps: dynamical.data.dyn_ps,
+      freq: dynamical.data.freq, time: dynamical.data.time, dyn_ps: livePower,
     });
     const afterSuccess = await requests();
     expect(afterSuccess.partials).toBe(1);
