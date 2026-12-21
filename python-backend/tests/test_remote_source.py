@@ -1,15 +1,19 @@
-"""Portable remote-source security checks and retained rare failure regressions.
+"""Remote-source policy and controlled operational failure regressions.
 
-Ordinary transport, redirect and cancellation qualification uses genuine NASA
-NICER metadata in tests.check_remote_source_live. Unavailable adverse conditions
-have individually reported pending gates below. Their original assertions are
-preserved as inert text in test_remote_source.legacy-reference.txt.
+Ordinary transport qualification uses genuine NASA NICER metadata in
+tests.check_remote_source_live. The controlled cases below use only in-process
+resolver results, response metadata and HTTPX's non-network transport. They
+verify failure handling without contacting any service or substituting mission
+data. The original assertions remain in test_remote_source.legacy-reference.txt.
 """
 
 from __future__ import annotations
 
 import sys
+from collections.abc import AsyncIterator, Sequence
+from urllib.parse import parse_qs
 
+import httpx
 import pytest
 import services.remote_source as remote_source_module
 from services.remote_source import (
@@ -18,9 +22,13 @@ from services.remote_source import (
     HEASARC_ARCHIVE_POLICY,
     HEASARC_TAP_POLICY,
     RemoteSourceClient,
+    RemoteSourceError,
+    RemoteSourcePeerError,
     RemoteSourcePolicyError,
+    RemoteSourceRedirectError,
     RemoteSourceResolutionError,
     RemoteSourceSizeError,
+    RemoteSourceTimeout,
     RemoteTimeouts,
     redact_remote_url,
 )
@@ -31,6 +39,61 @@ ARCHIVE_PATH = (
 )
 ARCHIVE_URL = "https://" + ARCHIVE_HOST + ARCHIVE_PATH
 TAP_QUERY = "SELECT * FROM nicermastr WHERE obsid = '2300020114'"
+# Addresses below are inert metadata for the in-process transport only. The
+# controlled resolver and explicit MockTransport never open a socket.
+PUBLIC_ADDRESS = "93.184.216.34"
+SECOND_ADDRESS = "1.1.1.1"
+CONTROL_URL = "https://source.example.invalid/data"
+
+
+class ControlledResolver:
+    def __init__(self, addresses: Sequence[str] = (PUBLIC_ADDRESS,)) -> None:
+        self.addresses = addresses
+        self.calls: list[tuple[str, int]] = []
+
+    async def __call__(self, host: str, port: int) -> Sequence[str]:
+        self.calls.append((host, port))
+        return self.addresses
+
+
+class ControlledPeer:
+    def __init__(self, address: str) -> None:
+        self.address = address
+
+    def get_extra_info(self, name: str):
+        return (self.address, 443) if name == "server_addr" else None
+
+
+class OperationalBody(httpx.AsyncByteStream):
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        yield b"ok"
+
+
+class TimedOutBody(httpx.AsyncByteStream):
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        raise httpx.ReadTimeout("controlled internal diagnostic")
+        yield b""  # pragma: no cover - async iterator protocol
+
+
+def controlled_response(status=200, *, headers=None, address=PUBLIC_ADDRESS, stream=None):
+    return httpx.Response(
+        status, headers=headers,
+        stream=stream if stream is not None else OperationalBody(),
+        extensions={"network_stream": ControlledPeer(address)},
+    )
+
+
+def controlled_client(handler, *, resolver=None, policy=GENERAL_HTTPS_POLICY, **kwargs):
+    return RemoteSourceClient(
+        policy,
+        resolver=resolver if resolver is not None else ControlledResolver(),
+        transport=httpx.MockTransport(handler),
+        **kwargs,
+    )
+
+
+def unexpected_request(request: httpx.Request) -> httpx.Response:
+    pytest.fail("A rejected operational request reached the controlled transport")
 
 
 async def refused_before_network(operation, exception, *, match=None):
@@ -112,10 +175,29 @@ async def test_archive_search_policies_require_exact_host_and_path(url: str) -> 
     )
 
 
-def test_form_post_is_bounded_pinned_and_does_not_follow_redirects() -> None:
-    pytest.skip(
-        "Genuine HEASARC TAP POST redirect is unavailable; original assertions retained in test_remote_source.legacy-reference.txt"
-    )
+@pytest.mark.asyncio
+async def test_form_post_is_bounded_pinned_and_does_not_follow_redirects() -> None:
+    seen = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return controlled_response(302, headers={"Location": "/xamin/vo/tap/sync"})
+
+    source = controlled_client(handler, policy=HEASARC_TAP_POLICY)
+    with pytest.raises(RemoteSourceRedirectError, match="not allowed"):
+        await source.post_form_bytes(
+            "https://heasarc.gsfc.nasa.gov/xamin/vo/tap/sync",
+            {"REQUEST": "doQuery", "LANG": "ADQL", "MAXREC": 10, "QUERY": TAP_QUERY},
+            max_bytes=100,
+        )
+    request, = seen
+    assert request.method == "POST"
+    assert request.url.host == PUBLIC_ADDRESS
+    assert request.headers["host"] == ARCHIVE_HOST
+    assert request.headers["content-type"] == "application/x-www-form-urlencoded"
+    assert parse_qs(request.content.decode("ascii")) == {
+        "REQUEST": ["doQuery"], "LANG": ["ADQL"], "MAXREC": ["10"], "QUERY": [TAP_QUERY],
+    }
 
 
 @pytest.mark.asyncio
@@ -162,16 +244,22 @@ async def test_non_public_literal_address_classes_are_rejected(address: str) -> 
     )
 
 
-def test_dns_rejects_mixed_public_and_private_results() -> None:
-    pytest.skip(
-        "Genuine mixed public/private DNS answer is unavailable; original assertions retained in test_remote_source.legacy-reference.txt"
-    )
+@pytest.mark.asyncio
+async def test_dns_rejects_mixed_public_and_private_results() -> None:
+    for rejected in ("10.0.0.1", "192.0.2.1"):
+        resolver = ControlledResolver((PUBLIC_ADDRESS, rejected))
+        source = controlled_client(unexpected_request, resolver=resolver)
+        with pytest.raises(RemoteSourceResolutionError, match="non-public"):
+            await source.fetch_bytes(CONTROL_URL, max_bytes=100)
+        assert resolver.calls == [("source.example.invalid", 443)]
 
 
-def test_empty_and_invalid_dns_results_fail_closed() -> None:
-    pytest.skip(
-        "Genuine empty or malformed DNS address results are unavailable; original assertions retained in test_remote_source.legacy-reference.txt"
-    )
+@pytest.mark.asyncio
+async def test_empty_and_invalid_dns_results_fail_closed() -> None:
+    for addresses, message in (((), "no addresses"), (("not-an-address",), "invalid address")):
+        source = controlled_client(unexpected_request, resolver=ControlledResolver(addresses))
+        with pytest.raises(RemoteSourceResolutionError, match=message):
+            await source.fetch_bytes(CONTROL_URL, max_bytes=100)
 
 
 @pytest.mark.asyncio
@@ -198,22 +286,48 @@ async def test_real_localhost_resolution_is_rejected() -> None:
     assert calls and set(calls) == {"default_resolver"}
 
 
-def test_non_public_peer_is_rejected_after_dns_validation() -> None:
-    pytest.skip(
-        "Genuine non-public connected peer after approved DNS is unavailable; original assertions retained in test_remote_source.legacy-reference.txt"
-    )
+@pytest.mark.asyncio
+async def test_non_public_peer_is_rejected_after_dns_validation() -> None:
+    source = controlled_client(lambda request: controlled_response(address="192.0.2.1"))
+    with pytest.raises(RemoteSourcePeerError, match="non-public"):
+        await source.fetch_bytes(CONTROL_URL, max_bytes=100)
 
 
-def test_dns_rebinding_cannot_change_numeric_connection_target() -> None:
-    pytest.skip(
-        "Genuine hostile DNS rebind after validation is unavailable; original assertions retained in test_remote_source.legacy-reference.txt"
-    )
+@pytest.mark.asyncio
+async def test_dns_rebinding_cannot_change_numeric_connection_target() -> None:
+    # Verify the invariant from the actual constructed request. The controlled
+    # transport only receives the already resolved, approved numeric address.
+    resolver = ControlledResolver()
+    requests = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return controlled_response()
+
+    body, _ = await controlled_client(handler, resolver=resolver).fetch_bytes(CONTROL_URL, max_bytes=100)
+    assert body == b"ok"
+    request, = requests
+    assert resolver.calls == [("source.example.invalid", 443)]
+    assert request.url.host == PUBLIC_ADDRESS
+    assert request.headers["Host"] == "source.example.invalid"
+    assert request.extensions["sni_hostname"] == "source.example.invalid"
 
 
-def test_approved_addresses_are_tried_by_numeric_ip_without_new_dns() -> None:
-    pytest.skip(
-        "Genuine first-approved-address failure followed by alternate-address success is unavailable; original assertions retained in test_remote_source.legacy-reference.txt"
-    )
+@pytest.mark.asyncio
+async def test_approved_addresses_are_tried_by_numeric_ip_without_new_dns() -> None:
+    resolver = ControlledResolver((PUBLIC_ADDRESS, SECOND_ADDRESS))
+    hosts = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        hosts.append(request.url.host)
+        if request.url.host == SECOND_ADDRESS:
+            raise httpx.ConnectError("controlled connection unavailable", request=request)
+        return controlled_response()
+
+    body, _ = await controlled_client(handler, resolver=resolver).fetch_bytes(CONTROL_URL, max_bytes=100)
+    assert body == b"ok"
+    assert hosts == [SECOND_ADDRESS, PUBLIC_ADDRESS]
+    assert resolver.calls == [("source.example.invalid", 443)]
 
 
 @pytest.mark.parametrize(
@@ -249,52 +363,139 @@ def test_archive_policy_accepts_implicit_or_explicit_default_port() -> None:
         assert display == url
 
 
-def test_archive_redirect_cannot_escape_exact_boundary() -> None:
-    pytest.skip(
-        "Genuine HEASARC redirect outside the archive path is unavailable; original assertions retained in test_remote_source.legacy-reference.txt"
-    )
+@pytest.mark.asyncio
+async def test_archive_redirect_cannot_escape_exact_boundary() -> None:
+    requests = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return controlled_response(302, headers={"Location": "/outside-archive"})
+
+    source = controlled_client(handler, policy=HEASARC_ARCHIVE_POLICY)
+    with pytest.raises(RemoteSourcePolicyError, match="path boundary"):
+        await source.fetch_bytes(ARCHIVE_URL, max_bytes=100)
+    assert len(requests) == 1
 
 
-def test_every_redirect_is_re_resolved_and_peer_validated() -> None:
-    pytest.skip(
-        "Genuine cross-host redirect between authorized public sources is unavailable; original assertions retained in test_remote_source.legacy-reference.txt"
-    )
+@pytest.mark.asyncio
+async def test_every_redirect_is_re_resolved_and_peer_validated() -> None:
+    hosts = []
+    resolution_calls = []
+
+    async def resolve(host: str, port: int) -> Sequence[str]:
+        resolution_calls.append((host, port))
+        return (PUBLIC_ADDRESS,) if host == "source.example.invalid" else (SECOND_ADDRESS,)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        hosts.append((request.headers["Host"], request.url.host))
+        if len(hosts) == 1:
+            return controlled_response(302, headers={"Location": "https://next.example.invalid/final?marker=hidden"})
+        return controlled_response(address=SECOND_ADDRESS)
+
+    body, info = await controlled_client(handler, resolver=resolve).fetch_bytes(CONTROL_URL, max_bytes=100)
+    assert body == b"ok"
+    assert hosts == [("source.example.invalid", PUBLIC_ADDRESS), ("next.example.invalid", SECOND_ADDRESS)]
+    assert resolution_calls == [("source.example.invalid", 443), ("next.example.invalid", 443)]
+    assert info.redirect_count == 1
+    assert info.display_url == "https://next.example.invalid/final"
+
+    # A missing or mismatched peer on a subsequent response is rejected by
+    # the same production verification, using only in-process metadata.
+    hosts.clear()
+    resolution_calls.clear()
+
+    def invalid_peer(request: httpx.Request) -> httpx.Response:
+        if not hosts:
+            hosts.append(request.headers["Host"])
+            return controlled_response(302, headers={"Location": "https://next.example.invalid/final"})
+        hosts.append(request.headers["Host"])
+        return controlled_response(address=PUBLIC_ADDRESS)
+
+    with pytest.raises(RemoteSourcePeerError, match="pinned address"):
+        await controlled_client(invalid_peer, resolver=resolve).fetch_bytes(CONTROL_URL, max_bytes=100)
+    assert hosts == ["source.example.invalid", "next.example.invalid"]
 
 
-def test_redirect_to_private_dns_target_is_rejected_before_second_request() -> None:
-    pytest.skip(
-        "Genuine public redirect resolving to private DNS is unavailable; original assertions retained in test_remote_source.legacy-reference.txt"
-    )
+@pytest.mark.asyncio
+async def test_redirect_to_private_dns_target_is_rejected_before_second_request() -> None:
+    requests = []
+
+    async def resolve(host: str, port: int) -> Sequence[str]:
+        # A non-public address is only a validation input, never a connection.
+        return (PUBLIC_ADDRESS,) if host == "source.example.invalid" else ("192.0.2.1",)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return controlled_response(302, headers={"Location": "https://next.example.invalid/final"})
+
+    with pytest.raises(RemoteSourceResolutionError, match="non-public"):
+        await controlled_client(handler, resolver=resolve).fetch_bytes(CONTROL_URL, max_bytes=100)
+    assert len(requests) == 1
 
 
-def test_redirect_cannot_downgrade_to_http() -> None:
-    pytest.skip(
-        "Genuine HTTPS archive redirect to HTTP is unavailable; original assertions retained in test_remote_source.legacy-reference.txt"
-    )
+@pytest.mark.asyncio
+async def test_redirect_cannot_downgrade_to_http() -> None:
+    requests = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return controlled_response(302, headers={"Location": "http://source.example.invalid/plaintext"})
+
+    with pytest.raises(RemoteSourcePolicyError, match="HTTPS"):
+        await controlled_client(handler).fetch_bytes(CONTROL_URL, max_bytes=100)
+    assert len(requests) == 1
 
 
-def test_redirect_limit_and_missing_location_are_bounded() -> None:
-    pytest.skip(
-        "Genuine multiple-hop redirect over the bound and redirect missing Location are unavailable; original assertions retained in test_remote_source.legacy-reference.txt"
-    )
+@pytest.mark.asyncio
+async def test_redirect_limit_and_missing_location_are_bounded() -> None:
+    requests = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return controlled_response(302, headers={"Location": "/again"})
+
+    with pytest.raises(RemoteSourceRedirectError, match="limit"):
+        await controlled_client(handler, max_redirects=2).fetch_bytes(CONTROL_URL, max_bytes=100)
+    assert len(requests) == 3
+
+    source = controlled_client(lambda request: controlled_response(302))
+    with pytest.raises(RemoteSourceRedirectError, match="missing Location"):
+        await source.fetch_bytes(CONTROL_URL, max_bytes=100)
 
 
-def test_non_identity_content_encoding_is_rejected() -> None:
-    pytest.skip(
-        "Genuine archive response ignoring identity encoding is unavailable; original assertions retained in test_remote_source.legacy-reference.txt"
-    )
+@pytest.mark.asyncio
+async def test_non_identity_content_encoding_is_rejected() -> None:
+    source = controlled_client(lambda request: controlled_response(headers={"Content-Encoding": "gzip"}))
+    with pytest.raises(RemoteSourceError, match="identity encoding"):
+        await source.fetch_bytes(CONTROL_URL, max_bytes=100)
 
 
-def test_monotonic_total_deadline_covers_dns() -> None:
-    pytest.skip(
-        "Genuine total deadline expiry while DNS is in progress is unavailable; original assertions retained in test_remote_source.legacy-reference.txt"
-    )
+@pytest.mark.asyncio
+async def test_monotonic_total_deadline_covers_dns() -> None:
+    elapsed = 0.0
+
+    def clock() -> float:
+        return elapsed
+
+    async def resolve(host: str, port: int) -> Sequence[str]:
+        nonlocal elapsed
+        elapsed = 2.0
+        return (PUBLIC_ADDRESS,)
+
+    source = controlled_client(unexpected_request, resolver=resolve, clock=clock, timeouts=RemoteTimeouts(total=1.0))
+    with pytest.raises(RemoteSourceTimeout, match="deadline"):
+        await source.fetch_bytes(CONTROL_URL, max_bytes=100)
 
 
-def test_httpx_read_timeout_is_sanitized() -> None:
-    pytest.skip(
-        "Genuine remote response body stall triggering read timeout is unavailable; original assertions retained in test_remote_source.legacy-reference.txt"
-    )
+@pytest.mark.asyncio
+async def test_httpx_read_timeout_is_sanitized() -> None:
+    source = controlled_client(lambda request: controlled_response(stream=TimedOutBody()))
+    with pytest.raises(RemoteSourceTimeout, match="Remote read timed out") as caught:
+        await source.fetch_bytes(CONTROL_URL + "?marker=hidden", max_bytes=100)
+    assert "marker" not in str(caught.value)
+    assert "hidden" not in str(caught.value)
+    assert "controlled internal diagnostic" not in str(caught.value)
+    assert caught.value.__cause__ is None
 
 
 def test_redaction_never_includes_userinfo_query_or_fragment() -> None:

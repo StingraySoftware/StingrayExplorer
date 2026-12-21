@@ -447,7 +447,7 @@ def test_platform_skip_policy_preserves_identity_and_reason(
 def test_portable_ci_preserves_actual_pending_evidence_and_rejects_changed_skip(
     tmp_path,
 ):
-    """A genuine fault-control gap may qualify CI accounting, never a release."""
+    """An unavailable mission fixture may qualify CI accounting, never a release."""
     import subprocess
 
     from compatibility_runtime import isolated_environment
@@ -462,9 +462,14 @@ def test_portable_ci_preserves_actual_pending_evidence_and_rejects_changed_skip(
     for directory in ("tmp", "matplotlib", "numba-cache"):
         (tmp_path / directory).mkdir()
     backend = ROOT / "python-backend"
-    pending_node = "test_dns_rebinding_cannot_change_numeric_connection_target"
+    pending_node = "test_positive_measured_power_colours_capture"
     measured_node = "test_real_localhost_resolution_is_rejected"
-    module = backend / "tests/test_remote_source.py"
+    pending_module = backend / "tests/test_nicer_positive_power_colors.py"
+    measured_module = backend / "tests/test_remote_source.py"
+    empty_observations = tmp_path / "unavailable-observations"
+    empty_observations.mkdir()
+    environment = isolated_environment(Path(sys.executable), tmp_path, backend=backend)
+    environment["STINGRAY_TEST_NAS_ROOT"] = str(empty_observations)
     report = tmp_path / "actual.xml"
     log = tmp_path / "actual.log"
     with log.open("wb") as stream:
@@ -483,11 +488,11 @@ def test_portable_ci_preserves_actual_pending_evidence_and_rejects_changed_skip(
                 report,
                 "--basetemp",
                 tmp_path / "pytest",
-                f"{module}::{pending_node}",
-                f"{module}::{measured_node}",
+                f"{pending_module}::{pending_node}",
+                f"{measured_module}::{measured_node}",
             ],
             cwd=ROOT,
-            env=isolated_environment(Path(sys.executable), tmp_path, backend=backend),
+            env=environment,
             stdout=stream,
             stderr=subprocess.STDOUT,
             timeout=90,

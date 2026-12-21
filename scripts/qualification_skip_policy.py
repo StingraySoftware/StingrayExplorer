@@ -611,39 +611,10 @@ def _nustar_reason(module):
     return NUSTAR_REASON + f"nu30001023002{module}01_cl.evt.gz"
 
 
-# Controlled remote faults have no genuine observation/transport harness yet.
-# Retired mock assertions are retained as inert references. Remove an entry
-# only once that exact case runs a genuine verification path.
-REMOTE_CONTROL_PENDING = {
-    "test_remote_source": {
-        "test_form_post_is_bounded_pinned_and_does_not_follow_redirects": "Genuine HEASARC TAP POST redirect is unavailable",
-        "test_dns_rejects_mixed_public_and_private_results": "Genuine mixed public/private DNS answer is unavailable",
-        "test_empty_and_invalid_dns_results_fail_closed": "Genuine empty or malformed DNS address results are unavailable",
-        "test_non_public_peer_is_rejected_after_dns_validation": "Genuine non-public connected peer after approved DNS is unavailable",
-        "test_dns_rebinding_cannot_change_numeric_connection_target": "Genuine hostile DNS rebind after validation is unavailable",
-        "test_approved_addresses_are_tried_by_numeric_ip_without_new_dns": "Genuine first-approved-address failure followed by alternate-address success is unavailable",
-        "test_archive_redirect_cannot_escape_exact_boundary": "Genuine HEASARC redirect outside the archive path is unavailable",
-        "test_every_redirect_is_re_resolved_and_peer_validated": "Genuine cross-host redirect between authorized public sources is unavailable",
-        "test_redirect_to_private_dns_target_is_rejected_before_second_request": "Genuine public redirect resolving to private DNS is unavailable",
-        "test_redirect_cannot_downgrade_to_http": "Genuine HTTPS archive redirect to HTTP is unavailable",
-        "test_redirect_limit_and_missing_location_are_bounded": "Genuine multiple-hop redirect over the bound and redirect missing Location are unavailable",
-        "test_non_identity_content_encoding_is_rejected": "Genuine archive response ignoring identity encoding is unavailable",
-        "test_monotonic_total_deadline_covers_dns": "Genuine total deadline expiry while DNS is in progress is unavailable",
-        "test_httpx_read_timeout_is_sanitized": "Genuine remote response body stall triggering read timeout is unavailable",
-    },
-    "test_archive_search_security": {
-        "test_name_search_uses_one_pinned_client_per_hop_and_bound_requests": "Genuine name resolution via pinned CDS Sesame followed by HEASARC TAP is unavailable",
-        "test_source_name_parser_is_local_and_does_not_use_astropy_network": "Genuine CDS Sesame name-response parsing without alternate network resolver is unavailable",
-        "test_name_search_route_runs_on_a_worker_thread": "Genuine successful CDS Sesame name-search worker workflow is unavailable",
-    },
-    "test_archive_download_security": {
-        "test_disconnect_after_publication_suppresses_sse_but_preserves_commit": "Genuine ASGI disconnect recognized after publication before SSE receipt is unavailable",
-        "test_cancel_or_remote_failure_cleans_only_private_staging[failure1-The HEASARC download failed validation]": "Genuine mid-transfer archive server failure after partial bytes is unavailable",
-        "test_content_length_mismatch_never_publishes": "Genuine HTTP 200 archive response ending short of its declared Content-Length is unavailable",
-        "test_partial_content_response_is_never_published": "Genuine unsolicited HTTP 206 archive response to a complete download request is unavailable",
-    },
-}
-
+# Track exceptional controls only while their required evidence is unavailable.
+# Locally controlled operational cases are now active tests under the revised
+# qualification scope. Scientific fixture availability remains separate.
+REMOTE_CONTROL_PENDING: dict[str, dict[str, str]] = {}
 
 def _pending_remote_controls():
     return [

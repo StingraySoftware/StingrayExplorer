@@ -109,10 +109,12 @@ Hosted backend CI uses the explicitly selected ``--portable-ci`` option with
 one release and full coverage. Its report includes exact unavailable evidence
 in ``pending_evidence_skips`` and sets ``release_qualified`` to false. Cases
 with missing private mission files or dependencies must match the declared
-case, reason and runtime capability. Exact controlled remote failure cases
-with no genuine test harness also remain explicit pending evidence.
-Unrecognized or missing skip identities and test failures still fail the run. Use the strict default with verified
-mission inputs for release qualification.
+case, reason and runtime capability. Exceptional operational failures can be
+verified with isolated controlled local engineering regressions. Such evidence
+is distinct from observations of live archive outages. Scientific calculations
+and mission workflows continue to use genuine mission observations.
+Unrecognized or missing skip identities and test failures still fail the run.
+Use the strict default with verified mission inputs for release qualification.
 
 To check project interchange, run the following from the repository root.
 Use a new output directory and supply the actual release string for each
