@@ -28,6 +28,13 @@ from qualification_native import (
 
 ROOT = Path(__file__).resolve().parents[1]
 MODES = ("windows-installed", "windows-portable-extracted")
+PUBLIC_BOTOCORE_MODEL_FILES = {
+    "endpoint-rule-set-1.json": (21623, "b720ff541322f2e9e7c52a7a548132fad9fbb7d3e425cef4ae10d313e227703d"),
+    "examples-1.json": (22410, "dcb298c7fb9ce3ca970c5c7b9bc714da5f17072ab5c2edbc8797ce820ae60c22"),
+    "paginators-1.json": (188, "c05a045ba9bf8d148002df03d6be786bd5d75a765eae4167f37b078f8d77fb0c"),
+    "service-2.json": (144029, "238bf56f013ca1a54e8a4288dcef0ea39d371d56dc3a6d7dafd128ec84661402"),
+    "service-2.sdk-extras.json": (120, "204037bb1b633d8f08d689feab65bdfada331c72159a7790c81ea00937184eba"),
+}
 
 
 def real_path(value, *, directory):
@@ -38,6 +45,28 @@ def real_path(value, *, directory):
     return path.resolve(strict=True)
 
 
+def is_public_bundled_sdk_model_directory(path, backend):
+    # The locked Botocore distribution includes public API definitions whose
+    # service name otherwise matches the restricted-directory guard.
+    if (not path.is_relative_to(backend)
+            or path.relative_to(backend).as_posix() != "_internal/botocore/data/secretsmanager"
+            or path.is_symlink() or path.is_junction()):
+        return False
+    version = path / "2017-10-17"
+    if ({entry.name for entry in path.iterdir()} != {version.name}
+            or not version.is_dir() or version.is_symlink() or version.is_junction()):
+        return False
+    files = {entry.name: entry for entry in version.iterdir()}
+    if files.keys() != PUBLIC_BOTOCORE_MODEL_FILES.keys():
+        return False
+    if not all(file.is_file() and not file.is_symlink() and not file.is_junction()
+               and file.stat().st_size == PUBLIC_BOTOCORE_MODEL_FILES[name][0]
+               for name, file in files.items()):
+        return False
+    return all(sha256_file(file) == PUBLIC_BOTOCORE_MODEL_FILES[name][1]
+               for name, file in files.items())
+
+
 def package_inventory(root, backend):
     # Windows release artifacts must contain regular files/directories. Refuse
     # reparse-point escapes before the ordinary evidence walker hashes anything.
@@ -46,10 +75,11 @@ def package_inventory(root, backend):
             path = Path(directory) / name
             require(not path.is_symlink() and not path.is_junction(),
                     f"Unexpected Windows application link: {path}")
-            if name in names:
-                require(not name.lower().startswith(".env") and not any(
-                    word in name.lower() for word in ("credentials", "private_key", "secrets")
-                ), f"Unexpected restricted directory in application: {path}")
+            if name in names and (name.lower().startswith(".env") or any(
+                word in name.lower() for word in ("credentials", "private_key", "secrets")
+            )):
+                require(is_public_bundled_sdk_model_directory(path, backend),
+                        f"Unexpected restricted directory in application: {path}")
     entries = tree_entries(root)
     for name, entry in entries.items():
         if entry["kind"] == "restricted-file":
