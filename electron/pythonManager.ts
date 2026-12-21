@@ -136,9 +136,9 @@ export class PythonManager {
       return Promise.resolve();
     }
     if (this.pendingStart) return this.pendingStart.promise;
-    // A failed root can leave an inherited worker group behind. Finish that
-    // captured launch before creating another one in this manager.
-    if (this.lastLaunch && !this.process && !this.stopping) {
+    // A failed shutdown can retain its root or inherited worker group.
+    // Finish that captured launch before creating another in this manager.
+    if (this.lastLaunch && !this.stopping) {
       void this.stopCapturedProcess(this.lastLaunch).catch(() => undefined);
     }
     const controller = new AbortController();
