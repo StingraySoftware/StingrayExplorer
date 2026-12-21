@@ -21,6 +21,7 @@ import psutil
 
 USER = c.WinDLL('user32', use_last_error=True)
 KERNEL = c.WinDLL('kernel32', use_last_error=True)
+WTS = c.WinDLL('wtsapi32', use_last_error=True)
 ENUM = c.WINFUNCTYPE(w.BOOL, w.HWND, w.LPARAM)
 
 
@@ -85,7 +86,10 @@ KERNEL.IsWow64Process2.argtypes = [w.HANDLE, c.POINTER(w.USHORT), c.POINTER(w.US
 KERNEL.IsWow64Process2.restype = w.BOOL
 KERNEL.ProcessIdToSessionId.argtypes = [w.DWORD, c.POINTER(w.DWORD)]
 KERNEL.ProcessIdToSessionId.restype = w.BOOL
-KERNEL.WTSGetActiveConsoleSessionId.restype = w.DWORD
+WTS.WTSQuerySessionInformationW.argtypes = [w.HANDLE, w.DWORD, c.c_int, c.POINTER(c.c_void_p), c.POINTER(w.DWORD)]
+WTS.WTSQuerySessionInformationW.restype = w.BOOL
+WTS.WTSFreeMemory.argtypes = [c.c_void_p]
+WTS.WTSFreeMemory.restype = None
 KERNEL.GetCurrentProcessId.restype = w.DWORD
 KERNEL.GetWindowsDirectoryW.argtypes = [w.LPWSTR, w.UINT]
 KERNEL.GetWindowsDirectoryW.restype = w.UINT
@@ -111,6 +115,23 @@ def session(pid):
     value = w.DWORD()
     require_success(KERNEL.ProcessIdToSessionId(pid, c.byref(value)))
     return value.value
+
+
+def require_active_session(pid):
+    """Admit only the actual shared active desktop of this picker and owned Electron."""
+    current = session(pid)
+    if current == 0 or current != session(KERNEL.GetCurrentProcessId()):
+        raise RuntimeError('Actual picker and owned application must share the same interactive Windows session')
+    value = c.c_void_p()
+    size = w.DWORD()
+    # WTSConnectState (8) identifies the actual session's state. An active
+    # RDP session is interactive even when the physical console has another ID.
+    require_success(WTS.WTSQuerySessionInformationW(None, current, 8, c.byref(value), c.byref(size)))
+    try:
+        if not value or size.value != c.sizeof(c.c_int) or c.cast(value, c.POINTER(c.c_int)).contents.value != 0:
+            raise RuntimeError('Actual owned interactive Windows desktop session is not active')
+    finally:
+        WTS.WTSFreeMemory(value)
 
 
 def window_pid(hwnd):
@@ -162,12 +183,14 @@ def wait_for(operation, timeout, failure):
 
 
 def focus_dialog(app, dialog, pattern):
+    require_active_session(app.pid)
     if owned_dialogs(app, pattern) != dialog:
         raise RuntimeError('Actual native file dialog or owner changed')
     hwnd, _ = dialog
     if USER.GetForegroundWindow() != hwnd:
         USER.SetForegroundWindow(hwnd)
         wait_for(lambda: USER.GetForegroundWindow() == hwnd, 5, 'The actual owned file dialog is not foreground')
+    require_active_session(app.pid)
     if owned_dialogs(app, pattern) != dialog or USER.GetForegroundWindow() != hwnd:
         raise RuntimeError('Actual native file dialog lost foreground')
 
@@ -228,8 +251,8 @@ def release_held():
 
 def picker(args):
     app = psutil.Process(args.pid)
-    assert app.is_running() and app.exe() and session(app.pid) == session(KERNEL.GetCurrentProcessId())
-    assert session(app.pid) == KERNEL.WTSGetActiveConsoleSessionId() != 0, 'Actual interactive Windows console required'
+    assert app.is_running() and app.exe()
+    require_active_session(app.pid)
     pattern = re.compile(re.escape(args.title)) if args.title else (SAVE_TITLE if args.save else OPEN_TITLE)
     path = Path(args.path) if args.path else None
     if path:
