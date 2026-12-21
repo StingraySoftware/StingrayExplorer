@@ -10,7 +10,7 @@ sys.path.insert(0, str(backend.parent / "scripts"))
 from packaging_capabilities import OPTIONAL_PLUGINS, omitted_plugin_entry, optional_native_capabilities
 
 optional_capabilities = optional_native_capabilities()
-unavailable_plugins = [name for name, capability in optional_capabilities.items() if not capability["available"]]
+unavailable_plugins = [name for name in OPTIONAL_PLUGINS if not optional_capabilities[name]["available"]]
 
 
 def production_module(name):
@@ -47,9 +47,10 @@ analysis = Analysis(
 )
 # Conda can install optional plugin stubs without their native provider. Do not
 # turn those already-unavailable source capabilities into dangling dylibs.
-# Available Flight/Gandiva/TBB plugins are retained; NumPy/Numba JIT remains on.
-analysis.binaries = [entry for entry in analysis.binaries if not omitted_plugin_entry(entry[0], optional_capabilities)]
-analysis.datas = [entry for entry in analysis.datas if not omitted_plugin_entry(entry[0], optional_capabilities)]
+# Available Flight/Gandiva/TBB and MPI-specific plugins are retained. The generic
+# MKL libraries and NumPy/Numba JIT remain on.
+analysis.binaries = [entry for entry in analysis.binaries if not omitted_plugin_entry(entry[0], optional_capabilities, entry[1])]
+analysis.datas = [entry for entry in analysis.datas if not omitted_plugin_entry(entry[0], optional_capabilities, entry[1])]
 archive = PYZ(analysis.pure)
 executable = EXE(
     archive,

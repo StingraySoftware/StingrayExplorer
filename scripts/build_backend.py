@@ -366,6 +366,12 @@ def build_backend(
     if runtime_distributions() != expected["runtime_distributions"]:
         raise RuntimeError("Scientific runtime dependencies changed while freezing.")
     if (
+        sys.platform == "win32"
+        and expected["architecture"] == "AMD64"
+        and optional_native_capabilities() != expected["optional_native_capabilities"]
+    ):
+        raise RuntimeError("Native Windows AMD64 optional capabilities changed while freezing.")
+    if (
         native_runtime_sha256 is not None
         and verify_native_runtime() != native_runtime_sha256
     ):
