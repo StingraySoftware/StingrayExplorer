@@ -1,4 +1,4 @@
-"""Independent measured RXTE FITS/Stingray check of actual Windows ARM64 GTI persistence."""
+"""Independent measured RXTE FITS/Stingray check of native Windows GTI persistence."""
 
 from decimal import Decimal, localcontext
 from hashlib import sha256
@@ -6,8 +6,10 @@ from io import BytesIO, StringIO
 import argparse
 import csv
 import json
+import os
 from pathlib import Path
 import sys
+import sysconfig
 from zipfile import ZipFile
 import numpy as np
 import stingray
@@ -23,8 +25,24 @@ parser.add_argument("--native-output", type=Path, required=True)
 args = parser.parse_args()
 assert sys.platform == "win32" and np.finfo(np.longdouble).nmant == 52
 assert args.root.is_absolute() and args.native_output.is_absolute()
+sys.path.insert(0, str(args.root / "scripts"))
 sys.path.insert(0, str(args.root / "python-backend"))
+from qualification_evidence import windows_process_architecture  # noqa: E402
 from tests.mission_rxte import OBSERVATION, SHA256, reference_events  # noqa: E402
+
+native_platforms = {
+    "win-arm64": ("arm64", 0xAA64, "ARM64"),
+    "win-amd64": ("x64", 0x8664, "x64"),
+}
+python_platform = sysconfig.get_platform()
+assert python_platform in native_platforms, "Unsupported native Windows Python ABI"
+expected_architecture, expected_native_machine, architecture_label = native_platforms[
+    python_platform
+]
+python_process_machine, python_native_machine = windows_process_architecture(os.getpid())
+assert (python_process_machine, python_native_machine) == (0, expected_native_machine), (
+    "Independent GTI checker must use an untranslated native Windows interpreter"
+)
 
 out = args.native_output
 report = json.loads((out / "native-evidence.json").read_text())
@@ -414,7 +432,7 @@ for profile in profiles:
     ]
     assert {row["role"] for row in native} >= {"application", "backend"}
     assert all(
-        row["process_machine"] == 0 and row["native_machine"] == 0xAA64
+        row["process_machine"] == 0 and row["native_machine"] == expected_native_machine
         for row in native
     )
     # Playwright can own a cmd launcher instead of the real Electron process.
@@ -454,7 +472,7 @@ for profile in profiles:
     )
     assert (
         shell["packaged"] is True
-        and shell["architecture"] == "arm64"
+        and shell["architecture"] == expected_architecture
         and shell["sandboxDisabled"] is False
     )
     assert Path(shell["executable"]) == Path(app["executable"])
@@ -486,7 +504,12 @@ receipt = {
     "observation": "RXTE/PCA M82_ULX GoodXenon_2s; DATE-OBS 2009-12-18T23:51:44; OBS_ID absent from packaged excerpt",
     "gzip_sha256": SHA256,
     "independent_stingray": stingray.__version__,
-    "platform": "native Windows ARM64 binary64",
+    "platform": f"native Windows {architecture_label} binary64",
+    "independent_python_abi": {
+        "platform": python_platform,
+        "process_machine": python_process_machine,
+        "native_machine": python_native_machine,
+    },
     "clock": "TDB SOLARSYSTEM, TIMEDEL=2^-20 s, TIMEPIXR=0; raw photon centers + half width",
     "native_mjdref": str(expected_epoch),
     "independent_decimal_epoch": str(epoch),

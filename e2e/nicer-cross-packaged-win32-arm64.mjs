@@ -1,4 +1,4 @@
-/** Actual Windows ARM64 packaged NICER cross-spectrum, lag and coherence acceptance. */
+/** Actual native Windows packaged NICER cross-spectrum, lag and coherence acceptance. */
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
@@ -8,7 +8,7 @@ import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { nativeWindowsOptions, win32MissionSession, fileDigest } from './win32-mission-native.mjs';
-import { sameWin32Path } from './native-win32-picker.mjs';
+import { expectedWin32NativeMachine, sameWin32Path } from './native-win32-picker.mjs';
 
 const { values } = parseArgs({ options: {
   ...nativeWindowsOptions, root: { type: 'string' }, 'package-version': { type: 'string' },
@@ -19,7 +19,9 @@ const { values } = parseArgs({ options: {
   'reopen-only': { type: 'boolean' },
 } });
 assert.equal(process.platform, 'win32');
-assert.equal(process.arch, 'arm64');
+const nativeMachine = expectedWin32NativeMachine();
+const expectedArchitecture = { arm64: 'ARM64', x64: 'AMD64' }[process.arch];
+assert.ok(expectedArchitecture, 'Require native Windows x64 or ARM64');
 assert.ok(values['package-root'] && values['tools-dir'] && values.python);
 assert.ok(values.output && values.project && isAbsolute(values.project) && /^[a-f0-9]{64}$/.test(values['project-sha256']),
   'Pass an unused output directory and the checksummed native NICER input project');
@@ -68,24 +70,27 @@ assert.equal(await sha(receiptPath), values['backend-receipt-sha256']);
 const backendReceipt = JSON.parse(await readFile(receiptPath, 'utf8'));
 assert.equal(backendReceipt.source_sha256, values['backend-source-sha256']);
 assert.equal(backendReceipt.executable_sha256, values['package-backend-sha256']);
+assert.equal(backendReceipt.schema, 'stingray-explorer.frozen-backend.v1');
 assert.equal(backendReceipt.platform, 'win32');
-assert.equal(backendReceipt.architecture.toUpperCase(), 'ARM64');
-assert.match(backendReceipt.windows_arm64_runtime_sha256, /^[a-f0-9]{64}$/);
+assert.equal(backendReceipt.architecture, expectedArchitecture);
+assert.equal(backendReceipt.host_architecture.toUpperCase(), expectedArchitecture);
+if (process.arch === 'arm64') assert.match(backendReceipt.windows_arm64_runtime_sha256, /^[a-f0-9]{64}$/);
+else assert.ok(!Object.hasOwn(backendReceipt, 'windows_arm64_runtime_sha256'), 'AMD64 uses the ordinary native frozen receipt');
 assert.match(backendReceipt.bundle_sha256, /^[a-f0-9]{64}$/);
 const nativeABI = JSON.parse(execFileSync(resolve(values.python), ['-B', '-c', `
-import json, platform, sys, numpy as np, stingray
-info = np.finfo(np.longdouble)
-print(json.dumps(dict(platform=sys.platform, architecture=platform.machine().upper(), python=platform.python_version(),
-                      numpy=np.__version__, stingray=stingray.__version__, longdouble_mantissa=info.nmant,
-                      longdouble_maxexp=info.maxexp, longdouble_bytes=np.dtype(np.longdouble).itemsize)))
-`], { encoding: 'utf8', windowsHide: true }));
+import json
+from tests.check_nicer_cross_win32_exports import native_host_abi
+print(json.dumps(native_host_abi()))
+`], { cwd: checkerRoot, encoding: 'utf8', windowsHide: true }));
 assert.equal(nativeABI.platform, backendReceipt.platform);
-assert.equal(nativeABI.architecture, backendReceipt.architecture.toUpperCase());
+assert.equal(nativeABI.architecture, expectedArchitecture);
+assert.equal(nativeABI.process_machine, 0);
+assert.equal(nativeABI.native_machine, nativeMachine);
 assert.equal(nativeABI.python, backendReceipt.python);
 assert.equal(nativeABI.numpy, backendReceipt.versions.numpy);
 assert.equal(nativeABI.stingray, backendReceipt.versions.stingray);
 assert.deepEqual([nativeABI.longdouble_mantissa, nativeABI.longdouble_maxexp, nativeABI.longdouble_bytes], [52, 1024, 8]);
-nativeABI.python_executable_sha256 = await fileDigest(resolve(values.python));
+assert.equal(nativeABI.python_executable_sha256, await fileDigest(resolve(values.python)));
 const observation = join(checkerRoot, 'tests', 'fixtures', 'ni2300020114_0mpu7_cl.evt.gz');
 const observationHash = await sha(observation);
 assert.equal(observationHash, 'e66f8a675eccb2316c76cfa3cb8220a6d1aab23a4a959310db8271ae72ba3961');
@@ -93,8 +98,15 @@ windowsEvidence.candidate_binding = {
   backend_receipt_sha256: values['backend-receipt-sha256'],
   backend_source_sha256: backendReceipt.source_sha256,
   backend_bundle_sha256: backendReceipt.bundle_sha256,
-  windows_arm64_runtime_sha256: backendReceipt.windows_arm64_runtime_sha256,
+  backend_architecture: expectedArchitecture,
+  node_architecture: process.arch,
+  native_machine: nativeMachine,
+  windows_arm64_runtime_sha256: process.arch === 'arm64' ? backendReceipt.windows_arm64_runtime_sha256 : null,
   abi: nativeABI,
+  abi_helpers_sha256: {
+    'build_backend.py': await sha(join(root, 'scripts', 'build_backend.py')),
+    'qualification_evidence.py': await sha(join(root, 'scripts', 'qualification_evidence.py')),
+  },
   driver_sha256: windowsEvidence.driver_sha256,
   native_helper_sha256: await sha(join(dirname(fileURLToPath(import.meta.url)), 'win32-mission-native.mjs')),
   archive_checker_sha256: await sha(join(checkerRoot, 'tests', 'check_nicer_cross_native.py')),
@@ -350,7 +362,7 @@ function processIdentity(item) {
 }
 function nativeProcessIdentity(item) {
   assert.equal(item.process_machine, 0);
-  assert.equal(item.native_machine, 0xaa64);
+  assert.equal(item.native_machine, nativeMachine);
   return { ...processIdentity(item), process_machine: item.process_machine, native_machine: item.native_machine };
 }
 async function profileProof(directory, evidence, profile) {
@@ -370,6 +382,10 @@ async function profileProof(directory, evidence, profile) {
   const application = applications[0];
   const actual = nativeProcessIdentity(application);
   assert.ok(sameWin32Path(actual.executable, native.bundle.executable));
+  const shells = evidence.windows_profiles.filter(item => item.profile === profile);
+  assert.equal(shells.length, 1);
+  assert.equal(shells[0].shell.architecture, process.arch);
+  assert.ok(sameWin32Path(shells[0].shell.executable, actual.executable));
   assert.deepEqual(nativeProcessIdentity(nativeExit), actual);
   assert.equal(nativeExit.code, 0);
   assert.equal(nativeExit.signal, null);
@@ -567,7 +583,8 @@ try {
   const evidencePath = join(output, 'evidence.json');
   await writeFile(evidencePath, JSON.stringify({ results, records, projectHash, sourceHash, ...windowsEvidence }, null, 2));
   const exportLog = execFileSync(resolve(values.python), ['-B', '-m', 'tests.check_nicer_cross_win32_exports', output,
-    '--project', reopenProject, '--input-project', source], { cwd: checkerRoot, encoding: 'utf8', windowsHide: true, maxBuffer: 8 * 1024 * 1024 });
+    '--project', reopenProject, '--input-project', source, '--backend-receipt', receiptPath],
+    { cwd: checkerRoot, encoding: 'utf8', windowsHide: true, maxBuffer: 8 * 1024 * 1024 });
   const exportLogPath = join(output, 'native-export-check.log');
   await writeFile(exportLogPath, exportLog, { flag: 'wx' });
   windowsEvidence.export_check = { checker_sha256: windowsEvidence.candidate_binding.export_checker_sha256,

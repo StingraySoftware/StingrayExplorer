@@ -18,7 +18,7 @@ import { parseArgs } from 'node:util';
 import { startProcessMetrics } from './process_metrics.mjs';
 import { recordApplicationProcesses, watchFreshOpenRequests } from './native_evidence.mjs';
 import { nativeMacosPicker } from './native-macos-picker.mjs';
-import { nativeWin32Picker, win32Isolation, win32Bundle, sameWin32Path, inspectWin32Processes, resolveWin32ApplicationIdentity, watchWin32ApplicationExit } from './native-win32-picker.mjs';
+import { nativeWin32Picker, win32Isolation, win32Bundle, sameWin32Path, inspectWin32Processes, resolveWin32ApplicationIdentity, watchWin32ApplicationExit, expectedWin32NativeMachine } from './native-win32-picker.mjs';
 
 const { values } = parseArgs({ options: {
   app: { type: 'string' },
@@ -37,6 +37,7 @@ const { values } = parseArgs({ options: {
 assert.ok(!values['resume-exports'] || values['reopen-project'], 'Resuming exports requires the original saved project');
 const sourceMode = values['source-mode'];
 const windows = process.platform === 'win32';
+const windowsNativeMachine = windows ? expectedWin32NativeMachine() : null;
 if (windows) {
   assert.ok(values.python && isAbsolute(values.python), 'Pass --python with the native locked Windows host interpreter');
   assert.ok(values['reopen-project'] || (values['fixture-source'] && isAbsolute(values['fixture-source'])),
@@ -300,7 +301,7 @@ function recordWindowsProcesses(role, children, phase) {
   assert.equal(receipts.length, children.length);
   for (const receipt of receipts) {
     assert.equal(receipt.process_machine, 0, `${role} must execute natively`);
-    assert.equal(receipt.native_machine, 0xaa64, `${role} must execute on ARM64`);
+    assert.equal(receipt.native_machine, windowsNativeMachine, `${role} must execute on the native Windows host architecture`);
   }
   windowsNativeProcesses.push(...receipts.map((receipt) => ({ role, phase, ...receipt })));
 }
@@ -512,7 +513,7 @@ async function quitNormally({ protectedDraft = false } = {}) {
       assert.equal(windowsApplicationExit.created, windowsApplicationIdentity.created);
       assert.ok(sameWin32Path(windowsApplicationExit.executable, windowsApplicationIdentity.executable));
       assert.equal(windowsApplicationExit.process_machine, 0);
-      assert.equal(windowsApplicationExit.native_machine, 0xaa64);
+      assert.equal(windowsApplicationExit.native_machine, windowsNativeMachine);
       assert.equal(windowsApplicationExit.code, 0);
       assert.equal(windowsApplicationExit.signal, null);
     }
@@ -731,7 +732,6 @@ try {
   assert.ok(sameApplicationPath(shell.appPath, sourceMode ? root : appAsarPath), 'Actual application path');
   assert.ok(sameApplicationPath(shell.executable, executable), 'Actual application executable');
   assert.equal(shell.architecture, process.arch);
-  if (windows) assert.equal(shell.architecture, 'arm64', 'Native Windows ARM64 application architecture');
   assert.ok(sameApplicationPath(shell.cwd, sourceMode ? root : workingDirectory), 'Actual working directory');
   assert.ok(sameApplicationPath(shell.userData, profile), 'Actual isolated user data path');
   assert.ok(sameApplicationPath(shell.sessionData, profile), 'Actual isolated session data path');
@@ -746,7 +746,7 @@ try {
   if (windows) {
     assert.ok(sameWin32Path(windowsApplicationIdentity.executable, executable));
     assert.equal(windowsApplicationIdentity.process_machine, 0);
-    assert.equal(windowsApplicationIdentity.native_machine, 0xaa64);
+    assert.equal(windowsApplicationIdentity.native_machine, windowsNativeMachine);
     windowsNativeProcesses.push({ role: 'application', phase: 'initial_app_ready', ...windowsApplicationIdentity });
     recordWindowsProcesses('backend', ownedChildren.filter(isPackagedBackend), 'initial_app_ready');
   }

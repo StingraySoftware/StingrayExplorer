@@ -59,6 +59,7 @@ if (windows) {
   }
 }
 const win32Native = windows ? await import('./native-win32-picker.mjs') : null;
+const expectedWindowsMachine = windows ? win32Native.expectedWin32NativeMachine() : null;
 const root = values.root ? resolve(values.root) : resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const win32Package = windows ? await win32Native.win32Bundle(values.app) : null;
 const bundle = win32Package?.bundle ?? await realpath(resolve(values.app));
@@ -301,8 +302,8 @@ async function inspectNativeMachine(phase, children, role = 'worker') {
   assert.ok(children.length > 0);
   const receipts = await win32Native.inspectWin32Processes(hostPython, children);
   assert.equal(receipts.length, children.length);
-  assert.ok(receipts.every(item => item.process_machine === 0 && item.native_machine === 0xaa64),
-    'Every observed Windows scientific process must run natively on ARM64');
+  assert.ok(receipts.every(item => item.process_machine === 0 && item.native_machine === expectedWindowsMachine),
+    'Every observed Windows scientific process must run natively on the qualified host architecture');
   windowsNativeProcesses.push(...receipts.map(receipt => ({ role, phase, ...receipt })));
 }
 
@@ -624,7 +625,10 @@ try {
   assertSamePath(shell.appPath, appAsar);
   assertSamePath(shell.executable, executable);
   assert.equal(shell.architecture, process.arch);
-  if (windows) assert.equal(shell.architecture, 'arm64', 'Native Windows ARM64 Electron is required');
+  if (windows) {
+    assert.equal(windowsApplicationIdentity.process_machine, 0);
+    assert.equal(windowsApplicationIdentity.native_machine, expectedWindowsMachine);
+  }
   assertSamePath(shell.cwd, workingDirectory);
   assertSamePath(shell.userData, profile);
   assertSamePath(shell.sessionData, profile);

@@ -32,7 +32,7 @@ assert.ok(values.app, 'Pass --app with the absolute packaged application path');
 const root = values.root ? resolve(values.root) : resolve(dirname(fileURLToPath(import.meta.url)), '..');
 assert.ok(linux || windows || process.platform === 'darwin', 'Packaged native desktop requires Linux, macOS or Windows');
 if (windows) {
-  assert.equal(process.arch, 'arm64', 'Windows qualification must run from native ARM64 Node');
+  win32.expectedWin32NativeMachine();
   assert.ok(isAbsolute(values.app), 'Windows requires the absolute immutable packaged application path');
   assert.ok(values.output && isAbsolute(values.output), 'Windows requires a private absolute qualification output path');
 }
@@ -332,7 +332,6 @@ try {
   assert.ok(samePath(shell.executable, executable), 'Packaged executable identity mismatch');
   if (linux) assert.equal(await electronApp.evaluate(({ app }) => app.commandLine.hasSwitch('no-sandbox')), false);
   assert.equal(shell.architecture, process.arch);
-  if (windows) assert.equal(shell.architecture, 'arm64', 'Windows native qualification requires ARM64 Electron and Node');
   assert.ok(samePath(shell.cwd, workingDirectory), 'Packaged working directory isolation mismatch');
   assert.ok(samePath(shell.userData, profile), 'Packaged user-data isolation mismatch');
   assert.ok(samePath(shell.sessionData, profile), 'Packaged session-data isolation mismatch');
@@ -456,7 +455,7 @@ try {
     await recordWindowsMachines(restartedChildren);
     ownedChildren.push(...restartedChildren);
     assert.ok(windowsNativeProcesses.some(item => item.role === 'backend' && !knownBackends.has(`${item.pid}:${item.created}`)),
-      'The clean backend restart must create a distinct native ARM64 frozen process');
+      'The clean backend restart must create a distinct native Windows frozen process');
   }
   const fitSubmissionsBeforeOpen = submittedFits;
   const reopened = await timed('project_reopen_ms', () => responseAfter('/api/projects/open', () => picker(projectCopy, () => clickMenu(['File', 'Open Project...']))));

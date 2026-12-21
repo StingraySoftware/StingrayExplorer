@@ -10,9 +10,17 @@ import { captureProcessTree, remainingProcessTree } from './native-process-lifet
 
 const helper = join(dirname(fileURLToPath(import.meta.url)), 'native-win32-picker.py');
 
-function requireWindows(python) {
+/** Expected PE machine for the qualifying Node process; prove native execution separately. */
+export function expectedWin32NativeMachine() {
   assert.equal(process.platform, 'win32', 'Actual Windows native desktop required');
+  assert.ok(process.arch === 'x64' || process.arch === 'arm64', 'Actual Windows x64 or ARM64 Node required');
+  return process.arch === 'x64' ? 0x8664 : 0xaa64;
+}
+
+function requireWindows(python) {
+  const expectedMachine = expectedWin32NativeMachine();
   assert.ok(isAbsolute(python), 'Pass the actual locked host Python executable');
+  return expectedMachine;
 }
 
 export function sameWin32Path(left, right) {
@@ -59,7 +67,7 @@ export function inspectWin32Processes(python, identities) {
 
 /** Resolve the actual Electron main process, even when Playwright starts it through cmd.exe. */
 export async function resolveWin32ApplicationIdentity(app, launcherPid, python, expectedExecutable) {
-  requireWindows(python);
+  const expectedMachine = requireWindows(python);
   assert.ok(Number.isSafeInteger(launcherPid) && launcherPid > 0 && isAbsolute(expectedExecutable));
   const launcher = JSON.parse(execFileSync(python, ['-B', '-c', `
 import json, psutil, sys
@@ -112,7 +120,7 @@ print(json.dumps(dict(application=actual, launcher=actual_root, ancestry=ancestr
   assert.equal(native.created, ownership.application.created);
   assert.ok(sameWin32Path(native.executable, expectedExecutable));
   assert.equal(native.process_machine, 0, 'Actual Electron must be native, not emulated');
-  assert.equal(native.native_machine, 0xaa64, 'Actual Electron must be native ARM64');
+  assert.equal(native.native_machine, expectedMachine, 'Actual Electron must match the qualifying native Windows architecture');
   return { ...native, launcher: ownership.launcher, ancestry: ownership.ancestry };
 }
 
@@ -128,6 +136,8 @@ import time
 request = json.load(sys.stdin)
 identity = request['identity']
 launcher_identity = request['launcher']
+expected_machine = request['expected_native_machine']
+assert expected_machine in (0x8664, 0xaa64), 'Unsupported expected native Windows architecture'
 pid = identity['pid']
 observer = psutil.Process()
 
@@ -175,7 +185,7 @@ try:
     machine, native = w.USHORT(), w.USHORT()
     require(kernel.IsWow64Process2(handle, c.byref(machine), c.byref(native)))
     assert machine.value == identity['process_machine'] == 0
-    assert native.value == identity['native_machine'] == 0xaa64
+    assert native.value == identity['native_machine'] == expected_machine
     verify_process()
     print(json.dumps({'type': 'ready', 'observer': {'pid': observer.pid, 'created': observer.create_time()}}), flush=True)
     # A venv redirector can be the spawned launcher. If that launcher is
@@ -195,8 +205,9 @@ try:
         raise c.WinError(c.get_last_error())
     exit_code = w.DWORD()
     require(kernel.GetExitCodeProcess(handle, c.byref(exit_code)))
-    receipt = {key: identity[key] for key in ('pid','created','executable','process_machine','native_machine')}
-    receipt.update(code=exit_code.value, signal=None, at_epoch_ms=time.time_ns() // 1000000)
+    receipt = {key: identity[key] for key in ('pid','created','executable')}
+    receipt.update(process_machine=machine.value, native_machine=native.value,
+                   code=exit_code.value, signal=None, at_epoch_ms=time.time_ns() // 1000000)
     print(json.dumps({'type': 'exit', 'receipt': receipt}), flush=True)
 finally:
     kernel.CloseHandle(handle)
@@ -204,10 +215,10 @@ finally:
 
 /** Observe actual Electron exit through a pre-opened, read-only native wait handle. */
 export async function watchWin32ApplicationExit(identity, python, output) {
-  requireWindows(python);
+  const expectedMachine = requireWindows(python);
   assert.ok(Number.isSafeInteger(identity.pid) && identity.pid > 0 && Number.isFinite(identity.created));
   assert.ok(isAbsolute(identity.executable) && isAbsolute(output));
-  assert.equal(identity.process_machine, 0); assert.equal(identity.native_machine, 0xaa64);
+  assert.equal(identity.process_machine, 0); assert.equal(identity.native_machine, expectedMachine);
   const monitor = spawn(python, ['-B', '-u', '-c', APPLICATION_EXIT_WATCH], {
     stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true,
   });
@@ -260,6 +271,7 @@ export async function watchWin32ApplicationExit(identity, python, output) {
         assert.equal(item.type, 'exit'); assert.ok(observed && !receipt);
         receipt = item.receipt;
         for (const key of ['pid', 'created', 'process_machine', 'native_machine']) assert.equal(receipt[key], identity[key]);
+        assert.equal(receipt.process_machine, 0); assert.equal(receipt.native_machine, expectedMachine);
         assert.ok(sameWin32Path(receipt.executable, identity.executable));
         assert.ok(Number.isSafeInteger(receipt.code)); assert.equal(receipt.signal, null);
         assert.ok(Number.isSafeInteger(receipt.at_epoch_ms));
@@ -288,7 +300,7 @@ export async function watchWin32ApplicationExit(identity, python, output) {
     captureMonitor();
     const launcher = monitorOwned.find(item => item.pid === monitor.pid);
     assert.ok(launcher, 'Actual Electron exit observer launcher was not captured');
-    monitor.stdin.end(JSON.stringify({ identity, launcher }));
+    monitor.stdin.end(JSON.stringify({ identity, launcher, expected_native_machine: expectedMachine }));
     await ready;
   } catch (error) { await stop(); throw error; }
   return {

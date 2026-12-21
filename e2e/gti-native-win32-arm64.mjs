@@ -1,4 +1,4 @@
-/** Actual Windows ARM64 packaged GTI page against a measured RXTE selection. */
+/** Actual native Windows packaged GTI page against a measured RXTE selection. */
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
@@ -7,9 +7,11 @@ import { basename, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { nativeWindowsOptions, win32MissionSession, fileDigest } from './win32-mission-native.mjs';
+import { expectedWin32NativeMachine } from './native-win32-picker.mjs';
 
 const { values } = parseArgs({ options: { ...nativeWindowsOptions, reference: { type: 'string' } } });
-assert.ok(process.platform === 'win32' && process.arch === 'arm64' && values['package-root'] && values['tools-dir'] && values.output && values.python && values.reference && isAbsolute(values.reference));
+assert.ok(process.platform === 'win32' && values['package-root'] && values['tools-dir'] && values.output && values.python && values.reference && isAbsolute(values.reference));
+expectedWin32NativeMachine();
 const output = resolve(values.output);
 const referencePath = resolve(values.reference);
 assert.equal(await fileDigest(referencePath),'b06b86a16c999d1d122a6d551b5a2aca2f9cea77885dd0217234adf067760798');

@@ -1,4 +1,4 @@
-/** Actual Windows ARM64 packaged bundled sample and genuine NuSTAR Vela X-1 FAD qualification. */
+/** Actual native Windows packaged bundled sample and genuine NuSTAR Vela X-1 FAD qualification. */
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
@@ -7,13 +7,16 @@ import { basename, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { nativeWindowsOptions, win32MissionSession, fileDigest } from './win32-mission-native.mjs';
+import { expectedWin32NativeMachine } from './native-win32-picker.mjs';
 
 const { values } = parseArgs({ options: {
   ...nativeWindowsOptions,
   project: { type: 'string' }, receipt: { type: 'string' },
   'package-version': { type: 'string' }, 'vela-only': { type: 'boolean', default: false },
 } });
-assert.ok(process.platform === 'win32' && process.arch === 'arm64' && values['package-root'] && values['tools-dir'] && values.output && values.python && values.project && values.receipt && isAbsolute(values.project) && isAbsolute(values.receipt));
+assert.equal(process.platform, 'win32', 'Actual Windows native desktop required');
+expectedWin32NativeMachine();
+assert.ok(values['package-root'] && values['tools-dir'] && values.output && values.python && values.project && values.receipt && isAbsolute(values.project) && isAbsolute(values.receipt));
 const output = resolve(values.output);
 await mkdir(output);
 const source = resolve(values.project);

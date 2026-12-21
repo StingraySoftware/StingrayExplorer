@@ -70,6 +70,7 @@ export async function verifyNativeParent({ python, root, output, spectrum, fit, 
 /** Inspect only processes belonging to the actual packaged Windows workflow. */
 export async function proveWindowsModelingProcesses(python, packagePaths, children) {
   assert.ok(windows && win32, 'Windows process evidence requires Win32');
+  const expectedMachine = win32.expectedWin32NativeMachine();
   const candidates = [];
   for (const child of children) {
     if (child.frozen_worker) {
@@ -84,8 +85,8 @@ export async function proveWindowsModelingProcesses(python, packagePaths, childr
   return candidates.map(candidate => {
     const identity = observed.find(item => item.pid === candidate.pid && item.created === candidate.created);
     assert.ok(identity && win32.sameWin32Path(identity.executable, candidate.executable), 'Windows machine receipt changed process identity');
-    assert.equal(identity.process_machine, 0, 'An emulated scientific or application executable cannot qualify Windows ARM64');
-    assert.equal(identity.native_machine, 0xaa64, 'Expected a native Windows ARM64 process');
+    assert.equal(identity.process_machine, 0, 'An emulated scientific or application executable cannot qualify native Windows');
+    assert.equal(identity.native_machine, expectedMachine, 'Expected a native Windows process matching the host Node architecture');
     return { ...identity, role: candidate.role };
   });
 }

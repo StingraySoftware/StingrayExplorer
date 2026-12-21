@@ -37,13 +37,13 @@ const windows = process.platform === 'win32';
 assert.ok(windows || process.platform === 'darwin', 'This packaged acceptance requires the actual macOS or Win32 file chooser');
 assert.match(values['app-manifest-sha256'] ?? '', /^[a-f0-9]{64}$/, 'Pass --app-manifest-sha256 from the strict immutable-app build proof');
 if (windows) {
-  assert.equal(process.arch, 'arm64', 'Windows qualification requires the native ARM64 Node host');
-  assert.ok(values.python && values['tools-dir'], 'Pass the independently qualified ARM64 Python and pinned Playwright tools');
+  assert.ok(values.python && values['tools-dir'], 'Pass the independently qualified native Windows Python and pinned Playwright tools');
   for (const flag of ['package-executable-sha256', 'package-asar-sha256', 'package-backend-sha256']) {
     assert.match(values[flag] ?? '', /^[a-f0-9]{64}$/, `Pass --${flag} from the exact packaged application proof`);
   }
 }
 const win32 = windows ? await import('./native-win32-picker.mjs') : null;
+const expectedWindowsMachine = windows ? win32.expectedWin32NativeMachine() : null;
 const root = values.root ? resolve(values.root) : resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const { bundle, executable, asar: appAsarPath, backend: frozenBackend } = windows
   ? await win32.win32Bundle(values.app)
@@ -207,7 +207,7 @@ async function recordWindowsNativeProcesses(role, processes) {
   for (const item of inspected) {
     assert.ok(samePackagedPath(item.executable, expectedExecutable));
     assert.equal(item.process_machine, 0, `Windows ${role} process is emulated`);
-    assert.equal(item.native_machine, 0xaa64, `Windows ${role} process is not native ARM64`);
+    assert.equal(item.native_machine, expectedWindowsMachine, `Windows ${role} process is not native ${process.arch}`);
     if (!windowsNativeProcesses.some(previous => previous.role === role && previous.pid === item.pid && previous.created === item.created)) {
       windowsNativeProcesses.push({ role, ...item });
     }
@@ -554,7 +554,7 @@ async function quitNormally({ protectedDraft = false } = {}) {
       assert.equal(windowsApplicationExitReceipt.created, windowsApplicationIdentity.created);
       assert.ok(samePackagedPath(windowsApplicationExitReceipt.executable, windowsApplicationIdentity.executable));
       assert.equal(windowsApplicationExitReceipt.process_machine, 0);
-      assert.equal(windowsApplicationExitReceipt.native_machine, 0xaa64);
+      assert.equal(windowsApplicationExitReceipt.native_machine, expectedWindowsMachine);
       assert.equal(windowsApplicationExitReceipt.code, 0);
       assert.equal(windowsApplicationExitReceipt.signal, null);
     }
@@ -649,6 +649,8 @@ try {
     // Playwright's ChildProcess may be cmd.exe. Bind the actual packaged
     // browser independently before native picker, worker and memory evidence.
     windowsApplicationIdentity = await win32.resolveWin32ApplicationIdentity(electronApp, applicationProcess.pid, hostPython, executable);
+    assert.equal(windowsApplicationIdentity.process_machine, 0, 'Windows application process is emulated');
+    assert.equal(windowsApplicationIdentity.native_machine, expectedWindowsMachine, `Windows application process is not native ${process.arch}`);
     windowsNativeProcesses.push({ role: 'application', ...windowsApplicationIdentity });
     if (windowsApplicationIdentity.pid !== applicationProcess.pid) {
       const { pid, created, executable } = windowsApplicationIdentity;

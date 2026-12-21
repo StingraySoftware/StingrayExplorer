@@ -11,7 +11,7 @@ import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { parseArgs, promisify } from 'node:util';
 import { nativeMacosPicker } from './native-macos-picker.mjs';
-import { nativeWin32Picker, win32Bundle, win32Isolation, inspectWin32Processes, sameWin32Path, resolveWin32ApplicationIdentity, watchWin32ApplicationExit } from './native-win32-picker.mjs';
+import { expectedWin32NativeMachine, nativeWin32Picker, win32Bundle, win32Isolation, inspectWin32Processes, sameWin32Path, resolveWin32ApplicationIdentity, watchWin32ApplicationExit } from './native-win32-picker.mjs';
 import { monitorFinalQuit, monitorQuitDialogs, recordApplicationProcesses, watchApplicationExit } from './native_evidence.mjs';
 import { replaceSpectrumWithPendingDiagnostic } from './workspace_observations.mjs';
 import { startProcessMetrics } from './process_metrics.mjs';
@@ -27,9 +27,9 @@ if (values['app-manifest-sha256']) assert.match(values['app-manifest-sha256'], /
 const linux = process.platform === 'linux';
 const windows = process.platform === 'win32';
 assert.ok(linux || windows || process.platform === 'darwin', 'Native core acceptance requires a graphical macOS, Windows or private Linux session');
+const windowsNativeMachine = windows ? expectedWin32NativeMachine() : null;
 if (windows) {
-  assert.equal(process.arch, 'arm64', 'Windows ARM64 qualification requires native Node');
-  assert.ok(values.python, 'Pass the actual locked native Windows ARM64 Python');
+  assert.ok(values.python, 'Pass the actual locked native Windows Python');
   for (const key of ['package-executable-sha256', 'package-asar-sha256', 'package-backend-sha256']) assert.match(values[key] ?? '', /^[a-f0-9]{64}$/);
 }
 const samePath = windows ? sameWin32Path : (left, right) => left === right;
@@ -226,13 +226,15 @@ function recordWindowsProcesses(role, identities) {
   assert.equal(observation.length, fresh.length);
   for (const item of observation) {
     assert.equal(item.process_machine, 0, 'Actual owned process must be native, not emulated');
-    assert.equal(item.native_machine, 0xaa64, 'Actual owned process native machine must be ARM64');
+    assert.equal(item.native_machine, windowsNativeMachine, 'Actual owned process must match the expected native Windows architecture');
     windows_native_processes.push({ role, ...item });
   }
 }
 async function recordWindowsApplication() {
   if (!windows) return;
   windowsApplication = await resolveWin32ApplicationIdentity(app, child.pid, python, executable);
+  assert.equal(windowsApplication.process_machine, 0, 'Actual Electron must be native, not emulated');
+  assert.equal(windowsApplication.native_machine, windowsNativeMachine, 'Actual Electron must match the expected native Windows architecture');
   windows_native_processes.push({ role: 'application', ...windowsApplication });
   // When the Playwright child is a launcher, its actual Electron and any
   // intermediate owned ancestors must also be tracked through cleanup.

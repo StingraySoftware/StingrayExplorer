@@ -1,4 +1,4 @@
-/** Actual Windows ARM64 GTI threshold, mask, native persistence and catalogue controls. */
+/** Actual native Windows GTI threshold, mask, persistence and catalogue controls. */
 import assert from 'node:assert/strict';
 import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
@@ -7,10 +7,11 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { gunzipSync } from 'node:zlib';
 import { nativeWindowsOptions, win32MissionSession, fileDigest } from './win32-mission-native.mjs';
+import { expectedWin32NativeMachine } from './native-win32-picker.mjs';
 
 const { values } = parseArgs({ options: { ...nativeWindowsOptions, 'package-version': { type: 'string' } } });
 assert.equal(process.platform, 'win32');
-assert.equal(process.arch, 'arm64');
+const architectureLabel = expectedWin32NativeMachine() === 0xaa64 ? 'ARM64' : 'x64';
 assert.ok(values.output, 'Pass an unused absolute private output directory');
 const out = resolve(values.output);
 const report = { source: 'actual RXTE PCA M82_ULX original 2009-12-18 observation; native decoded measured FITS', curves: {}, products: {}, plots: {}, checks: [], errors: [] };
@@ -83,7 +84,7 @@ async function launch(profile) {
   const version = await page.evaluate(() => window.electronAPI.getAppVersion());
   if (values['package-version']) assert.equal(version, values['package-version']);
   report.application_version = version;
-  record('actual Windows ARM64 packaged app and sandboxed backend ready', { profile, generation: ready.generation });
+  record(`actual Windows ${architectureLabel} packaged app and sandboxed backend ready`, { profile, generation: ready.generation });
 }
 async function quit() {
   native.capture();

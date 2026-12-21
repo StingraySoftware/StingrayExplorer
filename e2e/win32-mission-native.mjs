@@ -6,7 +6,10 @@ import { createReadStream } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { nativeWin32Picker, win32Bundle, win32Isolation, inspectWin32Processes, sameWin32Path, resolveWin32ApplicationIdentity, watchWin32ApplicationExit } from './native-win32-picker.mjs';
+import {
+  nativeWin32Picker, win32Bundle, win32Isolation, inspectWin32Processes, sameWin32Path,
+  resolveWin32ApplicationIdentity, watchWin32ApplicationExit, expectedWin32NativeMachine,
+} from './native-win32-picker.mjs';
 import { recordApplicationProcesses, watchApplicationExit } from './native_evidence.mjs';
 
 export const nativeWindowsOptions = {
@@ -64,8 +67,7 @@ print(json.dumps([p.pid for p in live()]))
 `], { input: JSON.stringify(items), encoding: 'utf8', windowsHide: true }));
 }
 export async function win32MissionSession(values, evidence) {
-  assert.equal(process.platform, 'win32', 'Actual Windows native desktop required');
-  assert.equal(process.arch, 'arm64', 'Actual Windows native ARM64 Node required');
+  const expectedMachine = expectedWin32NativeMachine();
   for (const key of ['package-root', 'tools-dir', 'python', 'output']) assert.ok(values[key] && isAbsolute(values[key]), `Pass absolute --${key}`);
   for (const key of ['app-manifest-sha256', 'package-executable-sha256', 'package-asar-sha256', 'package-backend-sha256']) {
     assert.match(values[key] ?? '', /^[a-f0-9]{64}$/, `Bind exact --${key}`);
@@ -109,7 +111,7 @@ export async function win32MissionSession(values, evidence) {
     assert.equal(observed.length, fresh.length);
     for (const item of observed) {
       assert.equal(item.process_machine, 0, 'Actual owned process must be native, not emulated');
-      assert.equal(item.native_machine, 0xaa64, 'Actual owned process must be ARM64');
+      assert.equal(item.native_machine, expectedMachine, 'Actual owned process must match the qualifying native Windows architecture');
       evidence.windows_native_processes.push({ role, profile: active.profile, ...item });
     }
   }
@@ -141,7 +143,7 @@ export async function win32MissionSession(values, evidence) {
       const shell = await app.evaluate(({ app }) => ({ packaged: app.isPackaged, architecture: process.arch, executable: process.execPath,
         appPath: app.getAppPath(), userData: app.getPath('userData'), sessionData: app.getPath('sessionData'), cwd: process.cwd(),
         sandboxDisabled: app.commandLine.hasSwitch('no-sandbox') }));
-      assert.equal(shell.packaged, true); assert.equal(shell.architecture, 'arm64'); assert.equal(shell.sandboxDisabled, false);
+      assert.equal(shell.packaged, true); assert.equal(shell.architecture, process.arch); assert.equal(shell.sandboxDisabled, false);
       for (const [actual, expected] of [[shell.executable,bundle.executable],[shell.appPath,bundle.asar],[shell.userData,profilePath],
         [shell.sessionData,profilePath],[shell.cwd,working]]) assert.ok(sameWin32Path(actual, expected));
       assert.equal(await page.evaluate(() => window.electronAPI.isDev()), false);

@@ -1,4 +1,4 @@
-/** Native Windows ARM64 packaged NICER large-file bounded ingestion acceptance. */
+/** Native Windows packaged NICER large-file bounded ingestion acceptance. */
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
@@ -8,7 +8,7 @@ import { createRequire } from 'node:module';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
-import { nativeWin32Picker, win32Bundle, win32Isolation, inspectWin32Processes, sameWin32Path, resolveWin32ApplicationIdentity, watchWin32ApplicationExit } from './native-win32-picker.mjs';
+import { nativeWin32Picker, win32Bundle, win32Isolation, inspectWin32Processes, sameWin32Path, resolveWin32ApplicationIdentity, watchWin32ApplicationExit, expectedWin32NativeMachine } from './native-win32-picker.mjs';
 import { captureProcessTree, remainingProcessTree } from './native-process-lifetime.mjs';
 import { monitorFinalQuit, monitorQuitDialogs, recordApplicationProcesses, watchApplicationExit, watchFreshOpenRequests } from './native_evidence.mjs';
 
@@ -28,7 +28,7 @@ const { values } = parseArgs({ options: {
   'prior-large-output': { type: 'string' },
 } });
 assert.equal(process.platform, 'win32');
-assert.equal(process.arch, 'arm64', 'Native Windows ARM64 Node is required');
+const expectedNativeMachine = expectedWin32NativeMachine();
 const reopenOnly = values['reopen-only'];
 assert.ok(!(values['small-only'] && reopenOnly), 'Choose either small-only or fresh reopen-only continuation');
 assert.equal(Boolean(values['prior-large-output']), values['small-only'] || reopenOnly, 'Continuation requires the verified prior large output');
@@ -163,7 +163,7 @@ async function confirmNativeProcesses() {
   applicationIdentity = await resolveWin32ApplicationIdentity(app,child.pid,python,executable);
   assert.equal(applicationIdentity.launcher.pid,child.pid);
   assert.ok(sameWin32Path(applicationIdentity.executable,executable));
-  assert.equal(applicationIdentity.process_machine,0); assert.equal(applicationIdentity.native_machine,0xaa64);
+  assert.equal(applicationIdentity.process_machine,0); assert.equal(applicationIdentity.native_machine,expectedNativeMachine);
   // Keep the OS-created identities for both owned roots; never confuse a
   // recycled PID with the launcher or its proven Electron descendant.
   for (const {pid,created} of [applicationIdentity.launcher,applicationIdentity]) {
@@ -179,7 +179,7 @@ async function confirmNativeProcesses() {
   assert.equal(observed.length,selected.length);
   windows_native_processes.push({role:'application',...applicationIdentity});
   for (const item of observed) {
-    assert.equal(item.process_machine,0); assert.equal(item.native_machine,0xaa64);
+    assert.equal(item.process_machine,0); assert.equal(item.native_machine,expectedNativeMachine);
     windows_native_processes.push({role:'backend',...item});
   }
   captureOwned();
@@ -373,7 +373,7 @@ async function quit() {
   assert.deepEqual(nativeExit,actualApplicationExit);
   assert.equal(nativeExit.pid,applicationIdentity.pid); assert.equal(nativeExit.created,applicationIdentity.created);
   assert.ok(sameWin32Path(nativeExit.executable,executable));
-  assert.equal(nativeExit.process_machine,0); assert.equal(nativeExit.native_machine,0xaa64);
+  assert.equal(nativeExit.process_machine,0); assert.equal(nativeExit.native_machine,expectedNativeMachine);
   assert.equal(nativeExit.code,0); assert.equal(nativeExit.signal,null);
   await poll(()=>remainingProcessTree(python,owned),remaining=>remaining.length===0,'captured owned processes exit',30_000);
   const dialogs=await finishDialogs(); const exit=getExit(); assert.ok(exit);
@@ -400,7 +400,7 @@ try {
   await poll(()=>page.evaluate(()=>window.electronAPI.getBackendStatus()),status=>status.phase==='ready','packaged authenticated backend',240_000);
   const shell=await app.evaluate(({app})=>({isPackaged:app.isPackaged,appPath:app.getAppPath(),executable:process.execPath,architecture:process.arch,
     cwd:process.cwd(),userData:app.getPath('userData'),sessionData:app.getPath('sessionData'),hasNoSandbox:app.commandLine.hasSwitch('no-sandbox')}));
-  assert.equal(shell.isPackaged,true); assert.equal(shell.architecture,'arm64'); assert.equal(shell.hasNoSandbox,false);
+  assert.equal(shell.isPackaged,true); assert.equal(shell.architecture,process.arch); assert.equal(shell.hasNoSandbox,false);
   assert.ok(sameWin32Path(shell.appPath,asar)&&sameWin32Path(shell.executable,executable)&&sameWin32Path(shell.cwd,cwd)&&sameWin32Path(shell.userData,profile)&&sameWin32Path(shell.sessionData,profile));
   assert.equal(await page.evaluate(()=>window.electronAPI.isDev()),false);
   assert.equal(await page.evaluate(()=>window.electronAPI.getAppVersion()),'2.0.0-alpha.1');
@@ -484,8 +484,8 @@ try {
     fresh_small_only: values['small-only'], ...(reopenOnly ? { fresh_reopen_only:true, fresh_project_reopen:reopenProof } : {}),
   }), null, 2), { flag: 'wx' });
   succeeded = true;
-  console.log(reopenOnly ? 'Actual Windows ARM64 NICER saved 131072 rows freshly reopened without recomputation'
-    : 'Actual Windows ARM64 NICER 131072 selected rows and 128-row control passed',
+  console.log(reopenOnly ? `Actual Windows ${process.arch} NICER saved 131072 rows freshly reopened without recomputation`
+    : `Actual Windows ${process.arch} NICER 131072 selected rows and 128-row control passed`,
     JSON.stringify({ archive: largeProof.archive_path, dataset_id: largeDirect.dataset_id, fresh_small_only: values['small-only'], fresh_reopen_only:reopenOnly }));
 } catch(error) {
   if(page&&!page.isClosed())await page.screenshot({path:join(output,'failure.png')}).catch(()=>{});
